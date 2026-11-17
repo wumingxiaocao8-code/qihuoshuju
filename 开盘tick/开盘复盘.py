@@ -30,8 +30,9 @@
   开头的「回测」行是 2024-05 起两年多的夜盘开盘（日线 + 雅虎小时线，外盘算到 21:00），后面是每次实盘记的。
 网页：复盘网页/开盘日期_时间.html（最近一次开盘、记分卡、涨跌幅统计、预估准不准、明细），每次开盘一份。
 """
-import html
+from 报表格式 import num, fmt, esc, table, Raw, page, CSS
 import math
+from 开盘基础 import HERE, DATA, REVIEW, REC_FILE, NEEDLE_GATE, TICK, RATIO_BINS, product_of, session_of, needle_truth, read_csv, read_ticks, auction_snapshot, small, load_closes
 import re
 import site
 from datetime import datetime, timedelta
@@ -47,12 +48,8 @@ import pandas as pd  # noqa: E402
 
 import 外盘涨跌 as wp  # noqa: E402
 
-HERE = Path(__file__).resolve().parent
-DATA = HERE / "数据"
-REVIEW = HERE / "复盘数据"
 COEF_FILE = REVIEW / "系数历史.csv"
 BASE_FILE = REVIEW / "针_日线基线.csv"
-REC_FILE = REVIEW / "开盘复盘.csv"
 PAGE_DIR = HERE / "复盘网页"  # 每次开盘后的复盘网页：复盘网页/2026-10-23_0900.html（按最近一次开盘命名）
 FORECAST_DIR = HERE / "预估"  # 每次开盘的预估网页：预估/2026-10-22_2100.html
 LEAD = timedelta(minutes=7)  # 预估在开盘前 7 分钟（20:53 / 8:53）
@@ -77,7 +74,7 @@ REC_COLS = ["开盘", "场次", "星期", "组合", "品种", "腿1", "腿2", "�
             "排队成交", "排队腿1价", "排队成交秒", "排队成交价差", "排队出场价差", "排队出场", "排队档数", "排队每手毛元", "排队每手净元",
             "程序成交", "程序来源", "程序腿1价", "程序成交秒", "程序成交价差", "程序出场价差", "程序出场", "程序档数", "程序每手毛元", "程序每手净元",
             "程序半成交", "程序半腿1价", "程序半成交秒", "程序半成交价差", "程序半出场价差", "程序半出场", "程序半档数", "程序半每手毛元", "程序半每手净元",
-            "浮层标记", "色块", "色块原因"]  # 11-10 加：照现在的规则这一格会贴什么（规则七用，见 signal_cols）
+            "浮层标记", "色块", "色块原因", "色块规则版本", "色块运行版本", "排队模型版本"]  # 11-10 加：照现在的规则这一格会贴什么（规则七用，见 signal_cols）
 PCT_COLS = ["主力跳空%", "腿1跳空%"]  # 只在程序里用（记分卡、涨跌幅统计），不写进表格
 HIDDEN_COLS = PCT_COLS + ["预估下沿", "预估上沿", "主力在范围内", "首笔下沿", "首笔上沿", "判断昨收价差"]  # 只在程序里用
 # 写进表格的列和顺序（小草定的）：针变化只在程序里用（针方向、记分卡），不写进表格
@@ -90,15 +87,9 @@ OUT_COLS = ["开盘", "场次", "星期", "组合", "品种", "腿1", "腿2",
             "重仓标记", "模拟成交", "模拟成交价差", "模拟出场价差", "模拟档数", "模拟每手净元"]
 OUT_COLS += [c for c in REC_COLS if c not in OUT_COLS and c != "针变化"]
 # 针真不真（小草定的，2026-10-22）：首笔真实成交相对昨收价差偏出这么多档（最小变动价位）才算有动静
-NEEDLE_GATE = {"sc": 15, "fu": 20, "bu": 20, "ag": 10, "cu": 6, "sp": 5, "nr": 5, "br": 5, "ru": 5, "ss": 5,
-               "ao": 8, "hc": 5, "rb": 5, "al": 5, "pb": 5, "zn": 5,
-               "sn": 25, "ni": 10, "nr-ru": 8}  # ao 10-31 从 5 改 8（ao 晃得大，5–7 档小针扣费后每手只剩约 1 档，见 分析/2026-10-31/其余品种回放/小结.md 第 5 节）；sn、ni 10-31 加：上期所两年回放，5 档时锡 86% 的开盘都算出门槛（盘口本身就宽），见 分析/2026-10-31/有色开盘/小结.md 第 6 节；
 # nr-ru（跨品种 nr 主力 − ru 主力，11-05 晚他说要做）8 档：两年 L2 985 次开盘，门槛 3–6 档时 ✅▲ 合计差不多、多出来的 5–7 档小针扣费后每根只剩约 0.4 档，8 档时每根约 1.8 档（测试/2026-11-05_nr-ru门槛/小结.md）
 # 收盘价.csv 没记最小变动价位时用这个
-TICK = {"sc": 0.1, "fu": 1, "bu": 1, "ag": 1, "au": 0.02, "cu": 10, "sp": 2, "nr": 5, "br": 5, "ru": 5, "ss": 5,
-        "ao": 1, "hc": 1, "rb": 1, "al": 5, "pb": 5, "zn": 5, "ni": 10, "sn": 10, "lu": 1, "nr-ru": 5}
 # 腿1竞价占持仓的分档（‰）：10-22 从 3 次开盘看出来的，只是临时的线，攒多了再调
-RATIO_BINS = [(0.7, "0.7‰ 以下"), (1.5, "0.7–1.5‰"), (math.inf, "1.5‰ 以上")]
 TRUTHS = ("真", "半真", "假", "反向", "没针")
 # 照浮层标签做的模拟盈亏（10-31 加，口径照抄两年回放 分析/2026-10-27/fu和bu回测/脚本/回测.py 和 测试/2026-10-31_首笔半效果/c.py）：
 # 判 ✅▲ 的在首笔半挂一手，开盘后 SIM_VALID 秒内那半秒的成交均价差或立刻能成交的价比挂价好就成交（按那个更好的价算，不按挂价）；
@@ -136,9 +127,6 @@ def bucket(move) -> str:
     return next(lab for hi, lab in BINS if abs(move) < hi)
 
 
-def product_of(symbol: str) -> str:
-    """SHFE.ag2612 → ag"""
-    return re.match(r"[A-Za-z]+", symbol.split(".")[-1]).group().lower()
 
 
 def month_no(symbol: str) -> int:
@@ -153,25 +141,10 @@ def offset_of(s1: str, s2: str) -> int:
     return month_no(s1) - month_no(s2)
 
 
-def session_of(open_ts) -> str:
-    return "夜盘" if open_ts.hour >= 20 else "日盘"
 
 
-def num(x):
-    """CSV 里的数：空的、写不成数的都当没有。"""
-    try:
-        v = float(x)
-        return None if math.isnan(v) else v
-    except (TypeError, ValueError):
-        return None
 
 
-def fmt(x, nd=2, plus=False) -> str:
-    v = num(x)
-    if v is None:
-        return ""
-    s = f"{v:+.{nd}f}" if plus else f"{v:.{nd}f}"
-    return s.rstrip("0").rstrip(".") if "." in s else s
 
 
 def direction_of(move) -> str:
@@ -194,21 +167,6 @@ def side(change, move) -> str:
     return "同向" if (c > 0) == (m > 0) else "反向"
 
 
-def needle_truth(dev, first, gate) -> str:
-    """dev = 针比昨收价差偏几档，first = 首笔真实成交比昨收价差偏几档，gate = 这个品种的门槛（档）。
-    真 = 首笔开在针的位置（离针 1 档以内，或比针走得还远）；半真 = 首笔偏出门槛、但比针小；
-    假 = 首笔在门槛以内（几乎没动）；反向 = 首笔往针的反方向偏出门槛；没针 = 针本身没偏出门槛，不评。"""
-    if gate is None or dev is None or first is None:
-        return ""
-    d, m = (int(math.copysign(math.floor(abs(x) + 0.5), x)) for x in (dev, first))  # 首笔是半秒成交均价，四舍五入到整档
-    if abs(d) < gate:
-        return "没针"
-    m = m if d > 0 else -m
-    if m >= abs(d) - 1:
-        return "真"
-    if m >= gate:
-        return "半真"
-    return "反向" if m <= -gate else "假"
 
 
 def ratio_bin(x) -> str:
@@ -216,35 +174,10 @@ def ratio_bin(x) -> str:
     return "" if v is None else next(lab for hi, lab in RATIO_BINS if v < hi)
 
 
-def read_csv(f: Path):
-    if not f.exists():
-        return None
-    return pd.read_csv(f, encoding="utf-8-sig")
 
 
-def read_ticks(f: Path):
-    df = read_csv(f)
-    if df is None or not len(df):
-        return None
-    df["时间"] = pd.to_datetime(df["时间"])
-    return df.set_index("时间").sort_index()
 
 
-def auction_snapshot(leg, open_ts):
-    """竞价窗口的成交合计与最新盘口；仅更新盘口的末张不会抹掉此前成交。"""
-    if leg is None:
-        return None
-    o = pd.Timestamp(open_ts)
-    w = leg[(leg.index >= o - pd.Timedelta(seconds=60)) & (leg.index < o)].sort_index()
-    if w.empty:
-        return None
-    r = w.iloc[-1].copy()
-    traded = w[w["成交手数"] > 0]
-    r["最新价"] = traded["最新价"].iloc[-1] if len(traded) else float("nan")
-    r["成交手数"] = w["成交手数"].clip(lower=0).sum(min_count=1)
-    # 缺了任何一张持仓增量时，不能把已知部分当成完整竞价持仓变化。
-    r["持仓变化"] = w["持仓变化"].sum(min_count=len(w)) if "持仓变化" in w else float("nan")
-    return r
 
 
 # ---------- 系数（开盘预估.py 用） ----------
@@ -319,26 +252,10 @@ def tick_history(rec: pd.DataFrame, product: str, offset: int, dirn: str, bkt: s
     return out
 
 
-def small(n: int) -> str:
-    return "没有样本" if not n else "样本太少，只是线索" if n < 10 else ("样本不多，证据弱" if n < 20 else "")
 
 
 # ---------- 读一次开盘 ----------
 
-def load_closes(folder: Path, fc) -> dict:
-    """{合约: {收盘价, 收盘时间, 到期日}}：收盘价.csv（开盘tick.py 存的），没有就用预估.csv 里记的。"""
-    out = {}
-    df = read_csv(folder / "收盘价.csv")
-    if df is not None:
-        for _, r in df.iterrows():
-            out[r["合约"]] = {"收盘价": num(r["收盘价"]), "收盘时间": r.get("收盘时间"), "到期日": r.get("到期日"),
-                              "最小变动价位": num(r.get("最小变动价位"))}
-    if fc is not None:
-        for _, r in fc.iterrows():
-            for leg in ("腿1", "腿2"):
-                out.setdefault(r[leg], {"收盘价": num(r[f"{leg}昨收"]), "收盘时间": r.get("收盘时间"),
-                                        "到期日": r.get(f"{leg}到期日")})
-    return out
 
 
 def overseas_saved(folder: Path, product: str, open_ts) -> dict:
@@ -440,11 +357,11 @@ def analyze(folder: Path, open_ts: datetime, s1: str, s2: str, closes: dict, fc)
         else:
             notes.append(f"{p} 还没定针的门槛，不判断真假")
     rec |= overseas_saved(folder, p, open_ts)
-    if fc is not None:  # 预估.csv 里记的外盘涨跌就是预估时用的，优先用它
+    if fc is not None:  # 预估.csv 里记的外盘涨跌就是预估时用的，优先用它；20 号胶例外：预估那会儿东方财富常缺当天的线，以存下的分钟线为准（11-10）
         r = fc[fc["组合"] == rec["组合"]]
         if len(r):
             r = r.iloc[0]
-            if num(r.get("外盘涨跌%")) is not None:
+            if p != "nr" and num(r.get("外盘涨跌%")) is not None:
                 rec |= {"外盘涨跌%": num(r["外盘涨跌%"]), "外盘时段": r.get("外盘时段"), "外盘来源": r.get("外盘来源")}
             rec |= forecast_fields(r)
             if "腿2预估" in rec:
@@ -569,13 +486,15 @@ def sim_exit(t, leave, tf, F, L: float, s: int, tick: float, p: str) -> dict:
     return out
 
 
-def simulate_queue(folder: Path, spread: pd.DataFrame, open_ts, s1: str, s2: str, L: float, s: int, tick: float, p: str) -> dict:
+def simulate_queue(folder: Path, spread: pd.DataFrame, open_ts, s1: str, s2: str, L: float, s: int, tick: float, p: str, *, model="posted-v2") -> dict:
     """排队版（11-05 加，见 成交模型.py）：腿1 按 L + 腿2 参考价挂着排队，腿2 按下一张快照的对手价追。两套：
     「一下」= 只接开盘撮合那一下（第一张快照，挂价在撮合停下的地方以内才接到，按腿1 那半秒均价）；
-    「排队」= 5 秒内腿1 盘口越过挂价才算轮到、按挂价成交。出场同 simulate，但止盈从真实成交价算（腿2 追得差时成交价会比挂价差）。
+    「排队」= 5 秒内腿1 盘口越过挂价才算轮到、按挂价成交。出场同 simulate，默认止盈从挂价差 L 算；legacy-fill-v1 保留旧成交价基准供复现。它不含实际手数与五档深度。
     腿1 挂价 = 首笔半 + 腿2 竞价后那张快照的对手价（卖价差看腿2 卖一）：11-05 老陆的委托单 13 单都是这么算的，先下的都是腿1。
     「程序」（11-05 晚加）= 照委托单看到的程序做法：开盘那一下接到的按「一下」算；没接到的撤单、1 秒后按腿2 新对手价重挂（跟价），只算 1 秒以后的成交。"""
     import 成交模型 as qm
+    if model not in ("posted-v2", "legacy-fill-v1"):
+        raise ValueError(f"未知单手排队模型：{model}")
     legs = [read_ticks(folder / f"{x}.csv") for x in (s1, s2)]
     if any(g is None for g in legs):
         return {}
@@ -594,11 +513,11 @@ def simulate_queue(folder: Path, spread: pd.DataFrame, open_ts, s1: str, s2: str
     d = spread[(spread.index - o).total_seconds() >= 0]
     t = (d.index - o).total_seconds()
     leave = d["买价差"] if s > 0 else d["卖价差"]
-    out = {}
+    out = {"排队模型版本": model}
     first_fill = qm.queue_fill(books, s, L, ref, tick, valid=SIM_VALID, first_only=True)
     # 没接到：撤单、1 秒起重挂，只看到 2.5 秒（两年回放的腿盘口只有 0.5、1…3、4、5 秒，3 秒以后不连续，记分卡跟回放一样只看到 2.5 秒）
     repeg = None if first_fill else qm.queue_fill(books, s, L, ref, tick, valid=2.5, follow=True, start=0.5)
-    # 程序半 = 开盘那一下的正滑只拿一半（11-05 委托 12 单实际约六成；按半秒均价算偏乐观）
+    # 旧字段程序半 = 开盘那一下的正滑只拿一半（11-05 委托 12 单实际约六成；按半秒均价算偏乐观）
     first_half = qm.queue_fill(books, s, L, ref, tick, valid=SIM_VALID, first_only=True, first_px="half")
     for pre, fill in (("一下", first_fill), ("排队", qm.queue_fill(books, s, L, ref, tick, valid=SIM_VALID)), ("程序", first_fill or repeg),
                       ("程序半", first_half or repeg)):
@@ -610,7 +529,7 @@ def simulate_queue(folder: Path, spread: pd.DataFrame, open_ts, s1: str, s2: str
         out |= {pre + "成交": "是", pre + "腿1价": fill["腿1价"], pre + "成交秒": round(fill["成交秒"], 1),
                 pre + "成交价差": round(fill["成交价差"], 4)}
         F = fill["成交价差"]
-        ex = sim_exit(t, leave, fill["成交秒"], F, F, s, tick, p)
+        ex = sim_exit(t, leave, fill["成交秒"], F, L if model == "posted-v2" else F, s, tick, p)
         out |= {pre + k[2:]: v for k, v in ex.items() if k != "模拟手续费"}
     return out
 
@@ -673,9 +592,17 @@ def signal_cols(j: dict, o: datetime) -> dict:
                 j["换月"] = label
         except Exception:
             pass  # 补不出来就当没有换月
+    if not isinstance(j.get("出界"), str):  # 出界 11-15 才有：老开盘用 数据/ 里记下的昨收价差补算（实盘当时用的是天勤 5 分钟线，判得约 94% 一样）
+        try:
+            j |= jd.ob.judge(j, j["组合"], p1, p2, o)
+        except Exception:
+            pass
     tags = jd.tags_of(j)
-    v = jd.fl.verdict(j["组合"], kind, tags)
-    return {"浮层标记": " ".join(w for w, _ in tags), "色块": v[0] if v else "", "色块原因": v[1] if v else ""}
+    from 色块规则 import RULE_VERSION, decide
+    from 运行配置 import POLICY, PROFILE
+    v = decide(jd.sizing_facts(j), POLICY)
+    return {"浮层标记": " ".join(w for w, _ in tags), "色块": v[0] if v else "", "色块原因": v[1] if v else "",
+            "色块规则版本": RULE_VERSION, "色块运行版本": PROFILE}
 
 
 def opened(rec: pd.DataFrame) -> pd.DataFrame:
@@ -890,7 +817,7 @@ def walked(g: pd.DataFrame) -> pd.Series:
 
 def rule_auction(rec: pd.DataFrame) -> str:
     """规则五：59 分判断准不准。判成 ✅ ▲ ❌ 的，实际开成 真 / 半真 / 假 / 反向 各几根；首笔落没落在预计区间里。实盘、回放分开。
-    11-06 加：首笔走了针的几成（中位）、程序版模拟赚亏（不按门槛一刀切）；有腿进了交割月的另列在下面，不算进上面的命中率。"""
+    11-06 加：首笔走了针的几成（中位）、单手排队参考模拟赚亏（不按门槛一刀切）；有腿进了交割月的另列在下面，不算进上面的命中率。"""
     import 竞价判断 as jd
     s = rec[rec["59分判断"].isin(["真", "半真", "假"])]
     dlv = s.apply(in_delivery, axis=1) if len(s) else pd.Series(dtype=bool)
@@ -919,11 +846,11 @@ def rule_auction(rec: pd.DataFrame) -> str:
              f"落在里面。</p>") if box.any() else ""
     note = ("<p class='note'>11-06 加：「走了针几成」= 首笔顺着针走了针的几成，取中位（10 成 = 开到针，0 = 没动，负数 = 反向），"
             "「走到一半以上」= 走了 5 成以上的占比：门槛只差一两档被记成「假」的，这两列看得出来。"
-            "程序版 = 规则六下面「成交算法」那张表的程序版（开盘那一下接到按半秒均价，没接到 1 秒后按腿2 新对手价重挂），每手、扣费前、按档；"
+            "单手排队参考 = 规则六下面「成交算法」那张表的单手排队参考（开盘那一下接到按半秒均价，没接到 1 秒后按腿2 新对手价重挂），每手、扣费前、按档；"
             "判 ❌ 的也假设照样做了。交割月腿 = 有一条腿已进交割月（如 11 月的 cu2611），盘口薄、竞价只有几手，单独列、不算进实盘 / 回放那几行，"
             "也不算进下面 sc 的 v1 对照。</p>")
     return table(["来源", "判成", "根数", "实际真", "半真", "假", "反向", "说对了", "能不能开到说对了", "走了针几成（中位）", "走到一半以上",
-                  "程序版 成交", "程序版 平均档", "程序版 合计档", "首笔在区间里", "样本"],
+                  "单手排队参考 成交", "单手排队参考 平均档", "单手排队参考 合计档", "首笔在区间里", "样本"],
                  rows) + note + allin + versus_v1(s[~dlv], jd.MIX)
 
 
@@ -981,18 +908,18 @@ def queue_table(s: pd.DataFrame) -> str:
             st = sim_stats(g, pre)
             cells += [st["成交"], colored(st["平均档"], 1) if st["平均档"] else "", st["合计档"], st["平均净元"]]
         rows.append([lab, len(g)] + cells + [small(g["开盘"].nunique())])
-    return ("<h4>成交算法：上限 vs 一下 vs 程序版（判 ✅▲ 的，每次一手）</h4>"
+    return ("<h4>成交算法：上限 vs 一下 vs 单手排队参考（判 ✅▲ 的，每次一手）</h4>"
             "<p class='note'>上限 = 上面那套（那半秒均价差比挂价好就算成交、按均价，等于永远排第一）。"
             "排队版照他们程序：腿1 按 首笔半 + 腿2 竞价后对手价 换算成限价，成交后腿2 按下一张快照的对手价追（偏保守：老陆实际多半按竞价后的价就追到了），止盈从真实成交价算。"
             "「一下」= 只接开盘那一下：第一张快照腿1 撮合停下的地方没越过挂价才算接到，按腿1 那半秒均价；"
-            "「程序版」= 照 11-05 老陆和同事委托单看到的程序做法：开盘那一下接到的按「一下」算，没接到的撤单、1 秒后按腿2 新对手价重挂，算之后的成交。"
-            "「程序版·正滑一半」= 同程序版，但开盘那一下的正滑只拿一半：11-05 委托 12 单开盘那一秒的成交，真实正滑合计约是半秒均价算的六成，针越大拿到的越少（4–50%）。"
-            "11-05 夜审查后重算（成交要有证据、腿2 按 0.5 秒后那张追）：两年回放（现在的挂法，每次一手，扣费）上限 +118 万、程序版 +24 万、程序版·正滑一半 −15 万、正滑全不给 −54 万。"
+            "「单手排队参考」= 照 11-05 老陆和同事委托单看到的程序做法：开盘那一下接到的按「一下」算，没接到的撤单、1 秒后按腿2 新对手价重挂，算之后的成交。"
+            "「单手排队参考·正滑一半」= 同单手排队参考，但开盘那一下的正滑只拿一半：11-05 委托 12 单开盘那一秒的成交，真实正滑合计约是半秒均价算的六成，针越大拿到的越少（4–50%）。"
+            "11-17 起默认 posted-v2：止盈基准改为挂价差。旧 CSV 的「程序」「程序半」列名仅为兼容；旧数字不能与新版本直接混算。完整程序研究使用程序回放.py 的到达点与盘口深度模型。"
             "也就是说赚不赚钱几乎全看开盘那一下能拿到多少正滑，挂多远的结论也跟着变（分析/2026-11-05/排队回测/小结.md 第九节）。"
             "11-05 委托对过 22 单：成交价偏乐观（bu2702 差 35 档），也常常只成一部分。"
             "（不改价排队那一版亏得多，但程序会跟价重挂，那种情况不会发生，csv 里留着「排队*」列，网页不显示。）</p>"
             + table(["品种", "判 ✅▲", "上限 成交", "上限 平均档", "上限 合计档", "上限 扣费后元", "一下 成交", "一下 平均档", "一下 合计档",
-                     "一下 扣费后元", "程序版 成交", "程序版 平均档", "程序版 合计档", "程序版 扣费后元",
+                     "一下 扣费后元", "单手排队参考 成交", "单手排队参考 平均档", "单手排队参考 合计档", "单手排队参考 扣费后元",
                      "正滑一半 成交", "正滑一半 平均档", "正滑一半 合计档", "正滑一半 扣费后元", "样本"], rows))
 
 
@@ -1060,16 +987,20 @@ SIG_BLOCK_REF = {"重": "+0.42", "打": "+0.07", "小": "−0.10", "关": "−0.
 
 
 def signal_frame(rec: pd.DataFrame) -> tuple:
-    """规则七的底表：判了 ✅▲❌、没有腿进交割月、程序版·正滑一半算得出来的针。
-    「几成」= 程序版·正滑一半的档数 ÷ 门槛（品种之间档数不能直接比，换成门槛的几成），没挂进算 0。返回（底表, 算不出来的根数）。"""
+    """规则七的底表：判了 ✅▲❌、没有腿进交割月、单手排队参考·正滑一半算得出来的针。
+    「几成」= 单手排队参考·正滑一半的档数 ÷ 门槛（品种之间档数不能直接比，换成门槛的几成），没挂进算 0。返回（底表, 算不出来的根数）。"""
     s = rec[rec["59分判断"].isin(["真", "半真", "假"])].copy()
     if not len(s) or "程序半成交" not in s:
         return s.iloc[0:0], 0
     s = s[~s.apply(in_delivery, axis=1)]
+    # 不把旧成交价止盈模型与挂价止盈模型合并成同一个统计。
+    version = s.get("排队模型版本", pd.Series("", index=s.index))
+    skipped_version = int((version != "posted-v2").sum())
+    s = s[version == "posted-v2"].copy()
     gate = s["品种"].map(NEEDLE_GATE)
     x = pd.to_numeric(s["程序半档数"], errors="coerce")
     s["几成"] = (x / gate).where(s["程序半成交"] == "是").mask(s["程序半成交"] == "否", 0.0)
-    lost = int(s["几成"].isna().sum())
+    lost = skipped_version + int(s["几成"].isna().sum())
     s = s[s["几成"].notna()].copy()
     words = s["浮层标记"].map(lambda t: t.split() if isinstance(t, str) else [])
     s["判✅▲"] = s["59分判断"] != "假"
@@ -1100,22 +1031,22 @@ def rule_signals(rec: pd.DataFrame) -> str:
     两年回放定的规则，这里拿规则没见过的开盘对答案；标记和色块按现在的规则重算（signal_cols）。"""
     s, lost = signal_frame(rec)
     if not len(s):
-        return "<p>还没有算得出来的针。</p>"
+        return "<p>还没有 posted-v2（挂价止盈）口径下算得出来的针；旧版或未标版本的模拟未混入统计。</p>"
     out = (f"<p class='note'>共 {len(s)} 根针、{s['开盘'].nunique()} 次开盘"
-           + (f"（另有 {lost} 根没有首笔半或收益算不出来，没算进去）" if lost else "") + "。</p>")
+           + (f"（另有 {lost} 根版本不符、没有首笔半或收益算不出来，没算进去）" if lost else "") + "。模型：posted-v2，单手挂价止盈参考，非完整程序回放。</p>")
     # 一、色块
     rows, means = [], {}
     for b in ("重", "打", "小", "关"):
         g = s[s["色块"] == b]
         if len(g) >= SIG_MIN:
             means[b] = g["几成"].mean()
-        rows.append([b] + signal_cells(g) + [g["开盘"].nunique(), SIG_BLOCK_REF[b], "" if len(g) >= SIG_MIN else "样本少"])
+        rows.append([b] + signal_cells(g) + [g["开盘"].nunique(), "" if len(g) >= SIG_MIN else "样本少"])
     seq = [b for b in ("重", "打", "小", "关") if b in means]
     bad = [f"{a} 不如 {b}" for a, b in zip(seq, seq[1:]) if means[a] < means[b]]
     say = ("够数的色块不到两个，顺序还看不出来。" if len(seq) < 2 else
-           f"够数的色块（{' > '.join(seq)}）顺序" + ("和回放一致。" if not bad else "和回放不一样：" + "、".join(bad) + "。"))
+           f"够数的色块（{' > '.join(seq)}）当前样本顺序" + ("符合上述次序。" if not bad else "出现倒置：" + "、".join(bad) + "。"))
     out += ("<h4>色块：重 / 打 / 小 / 关</h4>"
-            + table(["色块", "根数", "挂进", "每次（门槛几成）", "挂进的里面赚的", "涉及开盘", "两年回放每次", ""], rows)
+            + table(["色块", "根数", "挂进", "每次（门槛几成）", "挂进的里面赚的", "涉及开盘", ""], rows)
             + f"<p><b>{say}</b></p>")
     # 二、单条信号：有 vs 没有
     ok = s["判✅▲"]
@@ -1135,7 +1066,7 @@ def rule_signals(rec: pd.DataFrame) -> str:
         a, b = s[base & has], s[base & ~has]
         cells = [name, scope] + signal_cells(a)[:3] + signal_cells(b)[:3]
         if not len(a) or not len(b):
-            rows.append(cells + ["", ref, "没有样本" if not len(a) and not len(b) else "只有一边，比不了"])
+            rows.append(cells + ["", "没有样本" if not len(a) and not len(b) else "只有一边，比不了"])
             continue
         diff = a["几成"].mean() - b["几成"].mean()
         se = math.sqrt((a["几成"].var(ddof=1) / len(a) if len(a) > 1 else 0) + (b["几成"].var(ddof=1) / len(b) if len(b) > 1 else 0))
@@ -1143,13 +1074,11 @@ def rule_signals(rec: pd.DataFrame) -> str:
             word = "样本少"
         elif abs(diff) < se:
             word = "差别不明显"
-        elif sign == 0:
-            word = "回放说没差别，实盘" + ("有它更好" if diff > 0 else "有它更差")
         else:
-            word = "和回放一致" if (diff > 0) == (sign > 0) else "和回放相反"
-        rows.append(cells + [sig_num(diff), ref, word])
+            word = "当前样本有它更好" if diff > 0 else "当前样本有它更差"
+        rows.append(cells + [sig_num(diff), word])
     out += ("<h4>单条信号：有它 vs 没有它</h4>"
-            + table(["信号", "比的是谁", "有：根数", "挂进", "每次", "没有：根数", "挂进", "每次", "差（有 − 没有）", "两年回放的差", "实盘"], rows))
+            + table(["信号", "比的是谁", "有：根数", "挂进", "每次", "没有：根数", "挂进", "每次", "差（有 − 没有）", "当前样本"], rows))
     return out
 
 
@@ -1199,7 +1128,7 @@ def rule_money(rec: pd.DataFrame) -> str:
     if len(last):
         out += (f"<h4>最近一次开盘（{esc(rec['开盘'].max())}）判 ✅▲ 的</h4>"
                 + table(["组合", "判", "重仓标记", "挂价（首笔半）", "成交", "成交秒", "成交价差", "出场", "出场价差", "档数", "毛元", "扣费后元",
-                         "一下 成交价差", "一下 档数", "程序版 成交价差", "程序版 档数"],
+                         "一下 成交价差", "一下 档数", "单手排队参考 成交价差", "单手排队参考 档数"],
                         [[r["组合"], r["符号"], r["重仓标记"] if isinstance(r["重仓标记"], str) else "", fmt(r["模拟挂价"], 4),
                           r["模拟成交"], fmt(r["模拟成交秒"], 1), fmt(r["模拟成交价差"], 4),
                           r["模拟出场"] if isinstance(r["模拟出场"], str) else "", fmt(r["模拟出场价差"], 4),
@@ -1228,44 +1157,14 @@ def accuracy(rec: pd.DataFrame) -> str:
 
 # ---------- 网页 ----------
 
-CSS = """
-:root{--bg:#f7f6f2;--fg:#1d2433;--muted:#667085;--line:#e3e0d8;--card:#fff;--accent:#1f4e79;--warn:#b54708;--warnbg:#fff4e5;--up:#c0392b;--down:#1e7d4f}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14171c;--fg:#e6e8eb;--muted:#9aa3ae;--line:#2c313a;--card:#1b1f26;--accent:#7fb3e6;--warn:#f5a623;--warnbg:#2b2214;--up:#ff6b5e;--down:#4cc38a}}
-:root[data-theme="dark"]{--bg:#14171c;--fg:#e6e8eb;--muted:#9aa3ae;--line:#2c313a;--card:#1b1f26;--accent:#7fb3e6;--warn:#f5a623;--warnbg:#2b2214;--up:#ff6b5e;--down:#4cc38a}
-body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.65 "Segoe UI","Microsoft YaHei",sans-serif}
-main{max-width:1180px;margin:0 auto;padding:20px 16px 60px}
-h1{font-size:22px;margin:0 0 4px}h2{font-size:18px;margin:30px 0 8px;padding-left:8px;border-left:4px solid var(--accent)}
-h3{font-size:16px;margin:4px 0 6px}h4{font-size:14px;margin:12px 0 2px;color:var(--muted)}
-ul.list{margin:2px 0 6px;padding-left:20px;font-size:14px}ul.list li{margin:2px 0}
-.meta,.note{color:var(--muted);font-size:13px}.note{margin:4px 0}
-.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:12px 0}
-.warn{background:var(--warnbg);border-left:4px solid var(--warn);padding:6px 12px;border-radius:4px;margin:8px 0}
-.wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px;margin:6px 0}
-th,td{border-bottom:1px solid var(--line);padding:5px 8px;text-align:right;white-space:nowrap}
-th{color:var(--muted);font-weight:600}td:first-child,th:first-child{text-align:left}
-.big{font-size:19px;font-weight:700}.up{color:var(--up)}.down{color:var(--down)}
-a{color:var(--accent)}
-"""
 
 
-def esc(x) -> str:
-    return html.escape("" if x is None or (isinstance(x, float) and math.isnan(x)) else str(x))
 
 
-def table(head: list, rows: list) -> str:
-    h = "".join(f"<th>{esc(x)}</th>" for x in head)
-    b = "".join("<tr>" + "".join(f"<td>{c if isinstance(c, Raw) else esc(c)}</td>" for c in r) + "</tr>" for r in rows)
-    return f'<div class="wrap"><table><thead><tr>{h}</tr></thead><tbody>{b}</tbody></table></div>'
 
 
-class Raw(str):
-    """已经是 HTML 的格子，不再转义。"""
 
 
-def page(title: str, body: str) -> str:
-    return (f'<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
-            f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>{esc(title)}</title>'
-            f"<style>{CSS}</style></head><body><main>{body}</main></body></html>")
 
 
 def colored(x, nd=1) -> Raw:
@@ -1410,7 +1309,7 @@ def write_page(rec: pd.DataFrame) -> Path | None:
                 "<p class='note'>色块和各种标记都是照两年回放（到 2026-09）定的，这里拿 10-21 以后规则没见过的开盘对答案，每次开盘后自动累计。"
                 "<b>标记和色块按现在的规则重算</b>，当时浮层上贴的可能不一样（换月 11-07 才有，老开盘用那天的日行情补算；薄大、腿2秒进当时没存数的补不了）；"
                 "✅▲❌ 是当时真贴的那个。"
-                "钱按「程序版·正滑一半」算（规则六下面那张表的口径：开盘那一下的正滑只拿一半、腿2 按半秒后追），每根一手、在首笔半挂、没挂进算 0，判 ❌ 的也假设照做。"
+                "钱按「单手排队参考·正滑一半（posted-v2，挂价止盈）」算（规则六下面那张表的口径：开盘那一下的正滑只拿一半、腿2 按半秒后追），每根一手、在首笔半挂、没挂进算 0，判 ❌ 的也假设照做。"
                 "品种之间一档大小不一样，所以换成「门槛的几成」：+0.4 = 这根针赚了 0.4 个门槛。"
                 "「差」是把所有品种混在一起直接比的，没有按品种分开，品种搭配不同也会带来差别；"
                 f"一边不到 {SIG_MIN} 根写「样本少」，差得比抽样误差还小写「差别不明显」。只是线索。"

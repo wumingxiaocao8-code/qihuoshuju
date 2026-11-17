@@ -32,6 +32,8 @@ Windows 把它整个放大（这台电脑 150%），贴的时候自动乘上这�
                                        格子不比（同 --no-check），贴 --hold 秒（默认 20）后消失（11-08 同事版审查）
 """
 import argparse
+from 运行配置 import POLICY
+from 看板配置 import HERE, BOARD_FILE, REF_DIR, DEFAULTS, LOTS, LIFE, read_board, pair_key, label_name, board_pairs
 import ctypes
 import ctypes.wintypes as wt
 import json
@@ -44,9 +46,6 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-BOARD_FILE = HERE / "看板.txt"
-REF_DIR = HERE / "复盘数据" / "看板样子"  # --test 时存的每格标题样子
 LOG_FILE = HERE / "运行日志.txt"
 if sys.stdout is None:  # 被 pythonw 带起来时没有控制台，输出写进运行日志
     sys.stdout = sys.stderr = open(LOG_FILE, "a", encoding="utf-8", buffering=1)
@@ -70,8 +69,6 @@ FONT_FILE = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / "msyh.ttc"
 BOLD_FILE = FONT_FILE.with_name("msyhbd.ttc")  # 微软雅黑粗体（重仓标记用）
 # 位置的默认值（按博易云自己的像素，从窗口里面的左上角算）；看板.txt 里写了就用那边的。
 # 博易云不认屏幕缩放（DPI 96），Windows 把它整个放大（这台电脑缩放 150%，放大 1.5 倍），贴到屏幕上时乘这个倍数（dpi_ratio）
-DEFAULTS = {"网格左": 19, "网格上": 47, "网格右": 0, "网格下": 20, "标签上": 20, "标签右": 8, "字号": 10,
-            "公式宽": 410, "公式左": 66, "提示左": 560, "提示上": 2, "提示字号": 13}
 ROW_H = 17  # 公式那一行字的高度（博易云的像素），量字写到哪用；跟标签字号无关
 SECOND = (120, 200, 255)  # 标签第二行（首笔区间）浅蓝
 GREY = (170, 170, 170)  # 盘口框里的「竞」
@@ -79,10 +76,7 @@ VOL = (235, 200, 80)  # 黄（量少框）
 # 11-06 他定的：盘口框不写竞价手数，写「少 / 正常 / 大」= 这条腿竞价成交手数跟他平常的手数（正常 / 波动大 / 非常大）比：
 # 不到「正常」= 少，到「正常」不到「波动大」= 正常，到「波动大」= 大（两年回放比过，这样分最准，见 分析/2026-11-06/竞价量平时/小结.md）。
 # 看板.txt 里写「手数 sc = 4 6 10」就用那边的；这里是他 11-06 给的数，没写的品种按 40 100 200。
-LOTS = {"sc": (4, 6, 10), "ag": (6, 12, 20), "cu": (10, 20, 40), "sn": (20, 60, 100), "ni": (20, 60, 100),
-        "rb": (50, 100, 200), "hc": (50, 100, 200), "ao": (40, 60, 80), "sp": (40, 60, 80),
-        **{p: (20, 40, 60) for p in ("nr", "br", "ru", "ss", "al", "zn", "pb")}}
-LOTS_DEFAULT = (40, 100, 200)
+from 看板配置 import LOTS_DEFAULT
 LOT_COLORS = {"少": (235, 70, 70), "正常": (170, 170, 170), "大": (46, 170, 80)}
 TAG_COLORS = {"V重": (215, 40, 40), "V打": (35, 160, 75), "V小": (225, 160, 20), "V关": (95, 95, 95),  # 重 / 打 / 小 / 关 色块
               "重": (150, 70, 225), "快": (235, 70, 70), "少": VOL, "薄": (235, 120, 20), "灰": MUTED,
@@ -91,7 +85,6 @@ FILLED = ("重", "薄", "V重", "V打", "V小", "V关")  # 实心底、白字的
 HEAD_W, HEAD_H = 0.27, 15  # 比对用的标题条：格子宽度的前 27%、格子最上面 15 像素（合约名那一行；再宽会带进右边时间的第一个字）
 MISMATCH = 0.06  # 标题条跟存的样子有超过 6% 的像素对不上，就算这格换了
 GAP = 8  # 标签左边离公式那行字至少空 8 像素；放不下全名就去掉组合名，不盖住公式后面的价差数
-LIFE = 600  # 最多开 10 分钟（竞价判断.py 出意外没写结果时，浮层自己关掉）
 QUIET = (3, 5)  # 开盘前 3 秒到开盘后 5 秒不截屏比对格子（标签照样显示），不跟开盘那一下抢电脑
 SAMPLES = [("真", "首笔 -217.35  首笔估 -203.52\n首笔区间 (-221 ~ -196)"),  # 11-09 起有猜首笔的格子只写「首笔估」（四位价差最长）
            ("半真", "首笔 -9.86  首笔估 -5.93\n首笔区间 (-12 ~ -4)"), ("假", "首笔 -1.44  首笔估 -0.82\n首笔区间 (-3 ~ 0)"),
@@ -201,57 +194,12 @@ gdi32.DeleteDC.argtypes = [wt.HDC]
 
 # ---------- 看板.txt ----------
 
-def read_board(f: Path = BOARD_FILE) -> dict:
-    """看板.txt：格子（一行一排，从左到右，「交易所.代码,交易所.代码」，空格子写 -）、位置参数（像素）
-    和他的手数（「手数 sc = 4 6 10」= 正常 / 波动大 / 非常大，盘口框分少 / 正常 / 大用）。"""
-    rows, opts, lots = [], dict(DEFAULTS), dict(LOTS)
-    if f.exists():
-        for line in f.read_text(encoding="utf-8").splitlines():
-            line = line.split("#")[0].strip()
-            if not line:
-                continue
-            if "=" in line:
-                k, v = (x.strip() for x in line.split("=", 1))
-                if k.startswith("手数"):
-                    try:
-                        n = tuple(float(x) for x in v.replace(",", " ").replace("，", " ").split())
-                    except ValueError:
-                        n = ()
-                    if len(n) >= 2:
-                        lots[k[2:].strip().lower()] = n
-                    continue
-                try:
-                    opts[k] = float(v)
-                except ValueError:  # 「只认路径 = 东证」这种文字设置，原样存着
-                    opts[k] = v
-            else:
-                rows.append(line.split())
-    board = {"格子": rows, "参数": opts, "手数": lots}
-    try:  # --test 时量的每排格子实际在哪（博易云的格子不一定一样高）
-        lines = json.loads((REF_DIR / "窗口.json").read_text(encoding="utf-8")).get("行线")
-        if lines and len(lines) == len(rows) + 1:
-            board["行线"] = lines
-    except (OSError, ValueError):
-        pass
-    return board
 
 
-def pair_key(item: str) -> str:
-    """INE.sc2701,INE.sc2612 → sc2701-sc2612（和开盘复盘、竞价判断里的「组合」一样）；空格子 → 空。"""
-    legs = item.split(",")
-    return "-".join(x.split(".")[-1] for x in legs) if len(legs) == 2 else ""
 
 
-def label_name(s1: str, s2: str) -> str:
-    """标签上的组合名：同品种写 sc2701-2612，跨品种写全 nr2612-ru2701。"""
-    c1, c2 = s1.split(".")[-1], s2.split(".")[-1]
-    p1, p2 = (re.match(r"[A-Za-z]+", c).group().lower() for c in (c1, c2))
-    return f"{c1}-{c2[len(p2):]}" if p1 == p2 else f"{c1}-{c2}"
 
 
-def board_pairs(board: dict) -> list[tuple[str, str]]:
-    """看板上所有的组合 (腿1, 腿2)，按格子顺序。"""
-    return [tuple(x.split(",")) for row in board["格子"] for x in row if len(x.split(",")) == 2]
 
 
 def cells(rect, board: dict) -> list[tuple]:
@@ -410,55 +358,28 @@ def short(text: str) -> str:
     return "\n".join([first] + rest)
 
 
+# 下面这些色块常量都只是 色块规则.py 里 Policy 的别名（11-17）：改色块规则请改 色块规则.py，改这里不起作用。
 VERDICT = True  # 10-31 晚他定的：第一行符号后面贴一个小色块「重 / 打 / 小 / 关」（该上手数、正常打、小手数、不打）；False = 不贴
-SMALL_WHEN_LIGHT = ("al", "zn", "ag", "ni")  # 判 ✅▲ 但不重 → 小（有色两年回放：扣完费只剩 1–2.5 档）
-OFF_WHEN_LIGHT = ("cu", "sn", "pb")  # 判 ✅▲ 但不重 → 关（铜手续费 3.3 档、锡 2026 以后晚半秒就亏、铅量太少）
-CAP_NORMAL = ("pb",)  # 重了也只到「打」（铅首个半秒只有 1–2 手）
-OFF_WHEN_LEG2 = ("ru", "ag", "br", "cu")  # 11-06 他定的（cu 11-07 加：≥ 3 倍腿2秒进按他的大手数，正滑一半 / 全吃到 × 平仓一档 / 吃盘口四种都亏，见 测试/2026-11-07_重三倍腿2秒进/小结.md；br 11-07 加：br 专项持仓比 < 1 时腿2秒进正滑一半 −0.5 档、≥ 1 时 −3.3 档）：有「腿2秒进」→ 关（ru 专项：腿2秒进的针正滑一半每次 +0.1 / −0.7 / +0.3 档，基本白做，见 测试/2026-11-06_ru专项/小结.md；ag 专项：腿2 晚半秒主力走 16 档，2026 后不重 −15.8、重 −22.4 档，见 测试/2026-11-06_ag专项/小结.md）
+SMALL_WHEN_LIGHT = POLICY.small_when_light  # 值在 色块规则.Policy（下同，只留那一处能改）；判 ✅▲ 但不重 → 小（有色两年回放：扣完费只剩 1–2.5 档）
+OFF_WHEN_LIGHT = POLICY.off_when_light  # 判 ✅▲ 但不重 → 关（铜手续费 3.3 档、锡 2026 以后晚半秒就亏、铅量太少）
+CAP_NORMAL = POLICY.cap_normal  # 重了也只到「打」（铅首个半秒只有 1–2 手）
+OFF_WHEN_LEG2 = POLICY.off_when_leg2  # 11-06 他定的（cu 11-07 加：≥ 3 倍腿2秒进按他的大手数，正滑一半 / 全吃到 × 平仓一档 / 吃盘口四种都亏，见 测试/2026-11-07_重三倍腿2秒进/小结.md；br 11-07 加：br 专项持仓比 < 1 时腿2秒进正滑一半 −0.5 档、≥ 1 时 −3.3 档）：有「腿2秒进」→ 关（ru 专项：腿2秒进的针正滑一半每次 +0.1 / −0.7 / +0.3 档，基本白做，见 测试/2026-11-06_ru专项/小结.md；ag 专项：腿2 晚半秒主力走 16 档，2026 后不重 −15.8、重 −22.4 档，见 测试/2026-11-06_ag专项/小结.md）
 DOWN = {"重": "打", "打": "小", "小": "小"}
-ROLL_OFF_ANY = ("br",)  # 换月只占一条也关的品种（br 专项：持仓比 ≥ 1 时连重 ≥ 3 倍都亏），跟 竞价判断.ROLL_OFF 一致
+# 11-14 他定的（测试/2026-11-14_前四tick负作用/小结.md）：
+# sc 判 ❌ → 小（不再关）：实盘 sc ❌ 有针开盘第一下才出来的（11-06 夜真钱 +6,239），模拟 sc ❌ 7 格 +1,049，是唯一明显赚钱的 ❌ 品种；
+#   但 11-10、11-12 夜 sc2702 第一下偏出门槛后一直不回、照做各亏一千多，所以只到「小」。建议只接开盘那一下、不追。
+SMALL_WHEN_CROSS = POLICY.small_when_cross  # 值在 色块规则.Policy
+# 腿2秒进不降成小：重 ≥ LEG2_KEEP_HEAVY 倍且主力（腿2）自己跳 < LEG2_KEEP_G 倍门槛（浮层「腿2 1.x」）。两年回放 27 笔（不含 ru ag br cu），
+#   腿2 晚 1 秒每笔 +1.77 门槛倍、胜 78%、前后两段都正；别的组合（重 < 5 或腿2 ≥ 2）照旧一律小。None = 不放开
+LEG2_KEEP_HEAVY, LEG2_KEEP_G = POLICY.keep_heavy, POLICY.keep_leg2  # 值在 色块规则.Policy
+DOWN_IN = {"重": "打", "打": "小", "小": "关"}  # 只作说明，实际降法在 色块规则.decide； 界内降一级（11-15，出界.py）：小也降成关，跟 测试/2026-11-11_出界深入 回放的降法一样
+ROLL_OFF_ANY = POLICY.roll_off_any  # 换月只占一条也关的品种（br 专项：持仓比 ≥ 1 时连重 ≥ 3 倍都亏），跟 竞价判断.ROLL_OFF 一致
 
 
-def verdict(key: str, kind: str, tags) -> tuple[str, str] | None:
-    """浮层色块：(重 / 打 / 小 / 关, 原因)；没针、不判断返回 None（不贴色块，标签照老样子）。
-    规则照 分析/2026-10-31/有色开盘/小结.md 第 9 节的手数表，10-31 晚他定了两处：腿2秒进降一级（11-06 改成一律「小」，判 ❌、关的照旧关）；
-    sc nr fu bu 和 ss br ao sp rb hc ru 不重也算「打」。只是线索，不是买卖建议。"""
-    if kind in ("没针", "不判断"):
-        return None
-    if kind == "假":
-        return "关", "判❌"
-    names = [t.rstrip("！") for t, _ in tags]  # 「腿2秒进！」只是字更重，色块照「腿2秒进」算
-    heavy = next((float(t[1:]) for t in names if re.fullmatch(r"重\d+(\.\d+)?", t)), None)
-    p = re.match(r"[a-z]+", key).group(0)
-    if "薄大" in names:
-        return "关", "薄大"
-    roll = next((t for t, _ in tags if t.startswith("换月")), None)
-    if roll:  # 11-07 换月分级（竞价判断.ROLL_ALL）：换月2 / 换月！→ 关；换月（只占持仓、成交量一条）→ 降一级；br 一条就关
-        if roll != "换月" or p in ROLL_OFF_ANY:
-            return "关", roll
-        v = verdict(key, kind, [x for x in tags if not x[0].startswith("换月")])
-        return (v if v is None or v[0] == "关" else (DOWN[v[0]], v[1] + "·换月"))
-    if "腿2秒进" in names and p in OFF_WHEN_LEG2:
-        return "关", "腿2秒进"
-    if "小针" in names:  # 11-06：针没出门槛、盘口托得远（fu），回放赚但实盘只见过 1 次，先小手数
-        return "小", "小针"
-    if heavy is None:
-        if "不重" in names or p in OFF_WHEN_LIGHT:
-            return "关", "不重"
-        if "腿2秒进" in names:  # 11-06 起不重也可能贴腿2秒进：一律小
-            return "小", "不重·腿2秒进"
-        return ("小" if p in SMALL_WHEN_LIGHT else "打"), "不重"
-    why = [f"重{heavy:g}"]
-    level = "重" if heavy >= 3 else "打"
-    if "量少" in names:
-        why.append("量少")
-        level = DOWN[level] if level == "重" else level
-    if p in CAP_NORMAL and level == "重":
-        level = "打"
-    if "腿2秒进" in names:  # 11-06 他定的：有腿2秒进一律「小」（以前是降一级，重 → 打）
-        why.append("腿2秒进")
-        level = "小"
-    return level, "·".join(why)
+def verdict(key: str, kind: str, tags, leg2_x: float | None = None):
+    """旧 JSON/研究接口兼容；业务计算见 色块规则.decide。"""
+    from 色块规则 import decide, from_tags
+    return decide(from_tags(key, kind, tags, leg2_x), POLICY)
 
 
 def badge(d, kind: str, text: str, right: float, top: float, size: float, tags=(), down: bool = False, lead=()) -> None:
@@ -596,7 +517,9 @@ def draw(img, rect, board: dict, items: dict, note: dict | None, show: set | Non
                 text = re.sub(r"\n?首笔区间 \([^)]*\)", "", text)
                 text = re.sub(r"^首笔 \S+ ~ \S+$", "", text)  # 只有区间的（○ ？ 和第 1 步的 ❌）只剩符号
             text = short(text)
-            v = verdict(key, kind, tags) if VERDICT else None  # 「重 / 打 / 小 / 关」色块（要用全称的标记，放在缩短之前）
+            from 色块规则 import Facts, decide
+            facts = more[2] if len(more) > 2 else None
+            v = (decide(Facts(**facts), POLICY) if facts is not None else verdict(key, kind, tags, leg2_x)) if VERDICT else None
             lead = ((v[0], "V" + v[0]),) if v else ()
             tags = tuple((short_tag(t, leg2_x), st) for t, st in tags)
             if BELOW:  # 11-02 夜他定的：标签放在「套利分析」公式那一行下面一行，左边跟「套」字对齐；竞价手数框再下面一行，也左对齐
@@ -650,7 +573,7 @@ def sample_items(board: dict) -> dict:
 
 def items_of(data: dict) -> tuple[dict, dict | None]:
     """竞价判断.json → (要贴的标签 {组合: (档, 文字, 盘口, 重仓标记, 腿2倍数)}, 小提示)。"""
-    items = ({k: (v["档"], v["文字"], tuple(tuple(x) for x in v.get("盘口") or ()), tuple(tuple(x) for x in v.get("标记") or ()), v.get("腿2倍"))
+    items = ({k: (v["档"], v["文字"], tuple(tuple(x) for x in v.get("盘口") or ()), tuple(tuple(x) for x in v.get("标记") or ()), v.get("腿2倍"), v.get("色块输入"))
               for k, v in (data.get("组合") or {}).items()} if data.get("状态") == "结果" else {})
     return items, {"文字": data.get("提示", ""), "红": bool(data.get("红"))}
 

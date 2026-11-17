@@ -25,6 +25,7 @@
   --no-notify  不弹通知
 """
 import argparse
+from 开盘时段 import next_opening, has_opening
 import base64
 import json
 import os
@@ -90,22 +91,8 @@ NEWS_SKIP = "概念股|涨停|连板|板块|港股|A股"  # 标题里有这些�
 NEWS_N = 6  # 每个品种最多几条
 
 
-def next_opening(now: datetime) -> datetime:
-    """now 之后最近的一次开盘：21:00 或 9:00。"""
-    day = now.replace(second=0, microsecond=0)
-    cands = [day.replace(hour=h, minute=0) + timedelta(days=d) for d in (0, 1) for h in (9, 21)]
-    return min(c for c in cands if c > now)
 
 
-def has_opening(o: datetime, days: set) -> bool:
-    """这次开盘有没有：日盘看今天是不是交易日；夜盘还要明天是下一个交易日（周五晚上对周一），节假日前一晚没有夜盘。"""
-    d = o.date()
-    if d not in days:
-        return False
-    if o.hour < 12:
-        return True
-    nxt = min((x for x in days if x > d), default=None)
-    return nxt is not None and ((nxt - d).days == 1 or (d.weekday() == 4 and (nxt - d).days == 3))
 
 
 def domestic(symbols: list, o: datetime, now: datetime, live: bool) -> dict:
@@ -196,6 +183,8 @@ def overseas_move(m, start: datetime, now: datetime, live: bool):
     a, b = wp.price_at(m["bars"], m["times"], start), wp.price_at(m["bars"], m["times"], end)
     if a is None or b is None or not a[2] or not b[2]:
         return None, f"外盘数据不够早（{m['数据源']} 最早到 {m['times'][0]:%m-%d %H:%M}）"
+    if wp.start_missing(m["数据源"], m["bars"], m["times"], start):
+        return None, wp.TF_MISSING_NOTE
     r, end_t, src = b[2] / a[2], b[0], m["数据源"]
     if "实时" in m and b[0] < now - timedelta(minutes=2):  # 雅虎晚了：b 之后的涨跌用新浪实时补上
         sb, st, code = m["实时"]
@@ -612,6 +601,18 @@ def prep() -> None:
         print(out[-1] if r.returncode == 0 and out else "日内区间出错：" + "\n".join((out + err)[-5:]))
     except subprocess.TimeoutExpired:
         print("日内区间 10 分钟还没算完，跳过")
+    try:  # 布伦特分月 1 分钟线攒进本地（11-15 加，以后重跑布伦特月差研究用；免费源只留 5 天）；失败只打印、写它自己的日志
+        if not (HERE / "布伦特分月.py").exists():  # 同事版没有这个脚本
+            raise FileNotFoundError
+        r = subprocess.run([str(py), str(HERE / "布伦特分月.py")], cwd=HERE, capture_output=True, timeout=180,
+                           env=os.environ | {"PYTHONIOENCODING": "utf-8"},
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        out = (r.stdout + r.stderr).decode("utf-8", errors="replace").strip().splitlines()
+        print(out[-1] if out else f"布伦特分月没有输出（返回 {r.returncode}）")
+    except FileNotFoundError:
+        pass
+    except subprocess.TimeoutExpired:
+        print("布伦特分月 3 分钟还没取完，跳过")
     try:
         r = subprocess.run([str(py), str(ROOT / "futures_brief.py"), "stock"], cwd=ROOT, capture_output=True, timeout=1500,
                            env=os.environ | {"PYTHONIOENCODING": "utf-8"},

@@ -21,6 +21,7 @@
 """
 import argparse
 import base64
+import json
 import os
 import subprocess
 import sys
@@ -45,11 +46,14 @@ else:
 
 # 任务计划链路上的模块（11-10 核对）：开盘预估（20:53/8:53、17:30 --prep）、竞价判断 + 竞价浮层（20:57/8:57）、
 # 开盘tick + 外盘涨跌 + 开盘复盘（21:03/9:03；开盘复盘跑时还会 import 竞价判断、成交模型）、主力表（竞价判断换月用）、
-# 套利盘口录制 + 套利盘口查询（20:56/8:56）、日内区间（17:30 --prep）；futures_brief 在上一层（17:30 stock、20:53 新闻）。
+# 套利盘口录制 + 套利盘口查询（20:56/8:56）、日内区间、布伦特分月（17:30 --prep）；futures_brief 在上一层（17:30 stock、20:53 新闻）。
 # import 它们都没有副作用：不连天勤、不写日志（只有 套利盘口录制 会建一下已有的 数据/套利盘口 文件夹）；开盘tick 会打印天勤的免责声明，不算错。
-MODULES = ["开盘预估", "竞价判断", "竞价浮层", "开盘tick", "开盘复盘", "外盘涨跌", "主力表", "成交模型",
-           "套利盘口录制", "套利盘口查询", "日内区间"]
-UP_MODULES = ["futures_brief"]  # 在 ROOT 里 import 的
+MODULES = ["开盘预估", "竞价判断", "竞价浮层", "出界", "开盘tick", "开盘复盘", "外盘涨跌", "主力表", "成交模型",
+           "套利盘口录制", "套利盘口查询", "日内区间", "布伦特分月"]
+UP_MODULES = ["futures_brief", "仓储解析"]  # 在 ROOT 里 import 的
+SHARED_MODULES = ["开盘基础", "开盘时段", "报表格式", "看板配置", "色块规则", "运行配置"]
+COLLEAGUE_MODULES = ["开盘预估", "竞价判断", "竞价浮层", "出界", "开盘tick", "开盘复盘", "外盘涨跌", "主力表", "成交模型"] + SHARED_MODULES
+MODULES += SHARED_MODULES + ["成交配对", "成交复盘", "色块对账", "老陆复盘", "看板历史同位", "程序回放", "回放数据", "回放到期", "回放口径", "历史程序回放"]
 IMPORT_TIMEOUT = 90  # 一个模块 import 超过 90 秒算失败（正常 1–3 秒）
 WORKERS = 4  # 同时试几个（开盘前别把电脑占满）
 FETCH_TIMEOUT = 900  # 补取时 开盘tick.py 最多跑 15 分钟（连天勤失败它自己会每分钟重试，最多 5 次）
@@ -118,9 +122,15 @@ def try_import(name: str, folder: Path) -> tuple[str, bool, str, float]:
 def check(folder: Path, modules: list[str], up: list[str]) -> list[tuple]:
     """全部试一遍，返回 [(模块, 成功, 错误, 秒)]，按 MODULES 的顺序。"""
     jobs = [(m, folder) for m in modules] + [(m, folder.parent) for m in up]
-    jobs = [(m, d) for m, d in jobs if (d / f"{m}.py").exists()]  # 没有这个文件的不试（同事版只有一部分脚本）
+    if not jobs:
+        return [("检查清单", False, "没有指定任何必需模块，不能视作自检通过", 0.0)]
+    def required(job):
+        m, d = job
+        if not (d / f"{m}.py").is_file():
+            return m, False, f"缺少必需模块：{d / (m + '.py')}", 0.0
+        return try_import(m, d)
     with ThreadPoolExecutor(WORKERS) as ex:
-        return list(ex.map(lambda a: try_import(*a), jobs))
+        return list(ex.map(required, jobs))
 
 
 def run_check(folder: Path, modules: list[str], up: list[str], log_file: Path, notify_on: bool, who: str) -> int:
@@ -248,6 +258,7 @@ def main():
     p.add_argument("--开盘", dest="name", help="补取时指定开盘，如 2026-11-10_0900（默认最近一次）")
     p.add_argument("--目录", dest="folder", default=str(HERE), help="在这个文件夹里 import / 查数据（测试用副本）")
     p.add_argument("--模块", dest="modules", help="只试这几个模块，逗号分开（默认 MODULES + futures_brief）")
+    p.add_argument("--版本", dest="profile", choices=("作者", "同事"), help="按明确产品清单检查；默认读指定目录的运行配置.json")
     p.add_argument("--日志", dest="log", help="日志写到这个文件（默认 目录/运行日志.txt）")
     p.add_argument("--不通知", dest="quiet", action="store_true", help="失败也不弹通知")
     p.add_argument("--来自", dest="who", default="", help="谁带起来的（写进日志）")
@@ -259,7 +270,10 @@ def main():
     if a.modules:
         mods, up = a.modules.split(","), []
     else:
-        mods, up = MODULES, (UP_MODULES if folder == HERE else [])
+        profile = a.profile or json.loads((folder / "运行配置.json").read_text(encoding="utf-8-sig"))["版本"]
+        if profile not in ("作者", "同事"):
+            p.error(f"未知运行版本：{profile}")
+        mods, up = (MODULES, UP_MODULES) if profile == "作者" else (COLLEAGUE_MODULES, [])
     sys.exit(run_check(folder, mods, up, log_file, not a.quiet, a.who))
 
 

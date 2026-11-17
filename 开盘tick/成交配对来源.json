@@ -1,0 +1,7 @@
+{
+  "name": "成交配对",
+  "version": "canonical-fifo-2026-11-17",
+  "origin": "本机 trade-data-analysis/scripts/analyze_trades.py，2026-11-17 固定",
+  "original_sha256": "624b82c9f51ed676b02a947281c988667c74c0c6e058009fda597711528db021",
+  "changes": "在开平 FIFO 之前规范化组合与方向；原始 skill 文件未修改。"
+}

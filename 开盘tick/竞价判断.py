@@ -85,9 +85,11 @@ else:  # 手动跑、输出接到管道里时按 GBK 编码，✅ ▲ 这类印�
             pass
 
 import 开盘tick as tick  # noqa: E402  天勤账号（不读出来）、合约清单（顺带加载日记库环境里的包）
-import 开盘复盘 as rv  # noqa: E402  门槛、最小变动价位、读 tick、网页样式
-import 开盘预估 as pre  # noqa: E402  下一次开盘、这次有没有开盘
-import 竞价浮层 as fl  # noqa: E402  看板.txt
+import 开盘基础 as rv  # noqa: E402  门槛、最小变动价位、读 tick、网页样式
+import 开盘时段 as pre  # noqa: E402  下一次开盘、这次有没有开盘
+from 看板配置 import board_and_list
+import 看板配置 as fl  # noqa: E402  看板.txt
+import 出界 as ob  # noqa: E402  出界（11-15）：竞价价差有没有冲出近 40 节昨收价差范围
 
 import pandas as pd  # noqa: E402
 
@@ -125,7 +127,7 @@ HEAVY = 2.0  # 立刻能成交那边偏出门槛 2 倍以上 = 大机会：不�
 HEAVY_SHOW = ("sc", "nr", "fu", "bu", "ag", "cu", "al", "zn", "pb", "sn", "ni", "ao", "br", "sp", "rb", "hc", "ru", "ss", "nr-ru")  # 浮层只在这几个品种的格子上贴重仓标记（验过的：sc、nr 10-24，fu、bu 10-27，有色和 ao br sp rb hc ru ss 10-31 上期所两年回放，nr-ru 11-05 两年 L2：门槛 8 时重 22 次、每次约是不重的两倍），别的品种只记进 csv 和网页
 FEE_SKIP = ("cu",)  # 手续费贵、不重的扣完费几乎白干的品种：判 ✅▲ 但不重时浮层贴灰框「不重」（10-31，cu 一组开平约 3.3 档）
 RELAX = ("ag", "al", "zn", "pb", "br", "rb", "hc", "ao")  # 第 1 步只有「竞价量分 −1、盘口分 0」时不判 ❌，交给第 2 步（10-31 有色和 br rb hc ao 两年回放；cu、sp、ss、ru 不放，见文件开头）
-TAG_STYLE = {"腿2秒进": "快", "量少": "少", "不重": "灰", "小针": "针", "换月": "换", "交割月": "灰"}  # 交割月（11-10）：灰框，贴在 ？ 后面  # 浮层按样式上色：「重…」紫底、快 红框、少 黄框、不重 灰框、小针 青框、换月 红框（跟腿2秒进一样）
+TAG_STYLE = {"腿2秒进": "快", "量少": "少", "不重": "灰", "小针": "针", "换月": "换", "交割月": "灰", "界内": "灰"}  # 交割月（11-10）：灰框，贴在 ？ 后面  # 浮层按样式上色：「重…」紫底、快 红框、少 黄框、不重 灰框、小针 青框、换月 红框（跟腿2秒进一样）
 # 换月（11-07 他定的，测试/2026-11-06_br专项/小结.md）：腿1 开盘前持仓 ÷ 腿2（主力）开盘前持仓 ≥ 这个数 = 持仓已经搬到后月、按成交量算的主力还没换过来，
 # 判 ✅▲ 的针贴红框「换月」、色块关。br 近两年判 ✅▲ 正滑一半：持仓比 < 1 +0.1 / +2.7 档，≥ 1 −1.3 / −1.8 档（2026 前 / 后），21 个换月周期 15 个亏，重 ≥ 3 倍也亏
 ROLL_OFF = {"br": 1.0}
@@ -169,12 +171,12 @@ CLOSE_BY = timedelta(seconds=20)  # 取 30 秒均价要的 tick 最晚等到竞�
 CLOSE_AVG = 30  # 昨收 = 上一节收盘前 30 秒成交均价（11-08 起，测试/2026-11-08_昨收算法/小结.md；5 秒效果只有约三分之一）；0 = 回到最后一笔
 NTP = ("ntp.aliyun.com", "ntp.tencent.com", "cn.pool.ntp.org")  # 问标准时间（10-23 晚发现这台电脑的时钟慢了 14.7 秒）
 CLOCK_WARN = 3  # 电脑时钟差 3 秒以上，提示里说一声
-CSV_COLS = ["开盘", "组合", "腿1", "腿2", "品种", "档", "符号", "首笔下沿", "首笔上沿", "理由", "昨收价差", "腿1竞价", "腿2竞价",
+CSV_COLS = ["色块字段版本", "重仓倍数", "重仓量少", "开盘", "组合", "腿1", "腿2", "品种", "档", "符号", "首笔下沿", "首笔上沿", "理由", "昨收价差", "腿1竞价", "腿2竞价",
             "针", "针偏几档", "门槛", "冷门腿", "冷门腿竞价手数", "冷门腿竞价占持仓‰", "冷门腿竞价持仓变化", "竞价量分",
             "立刻能卖", "立刻能买", "托住几成", "盘口分", "合计", "保留比例下", "保留比例上", "保留比例依据", "腿1盘口宽档",
             "腿1竞价手数", "腿1卖一量", "腿1买一量", "腿2竞价手数", "腿2卖一量", "腿2买一量", "一档", "文字", "快照时间", "算好时间", "来源",
             "v1档", "猜首笔", "区间依据", "立刻能成交几倍门槛", "腿1跳空档", "腿2跳空档", "主力动得少", "重仓标记", "近", "首笔半",
-            "腿2台阶2", "腿2要吃五档", "腿2五档均", "腿2平时", "腿2厚薄倍", "腿2平时依据", "薄大", "不重", "远档", "两层手数", "小针", "持仓比", "量比", "换月条件", "换月", "换月缺数", "昨收来源", "交割月"]
+            "腿2台阶2", "腿2要吃五档", "腿2五档均", "腿2平时", "腿2厚薄倍", "腿2平时依据", "薄大", "不重", "远档", "两层手数", "小针", "持仓比", "量比", "换月条件", "换月", "换月缺数", "昨收来源", "交割月", "出界", "近40节高", "近40节低", "出界节数", "出界依据"]
 
 
 # ---------- 判断（实盘、回放、开盘复盘共用） ----------
@@ -202,7 +204,7 @@ def judge(a: dict | None, b: dict | None, close1, close2, t: float, gate, names=
     small = 针没出门槛、但立刻能成交那边顺着针偏到这么多档时判 ▲、记「小针」（SMALL 的品种，None = 不看）。
     返回 档（真 / 半真 / 假 / 没针 / 不判断）、v1档、理由和每一步算的数。
     首笔区间另外算（first_range、fit_range）。"""
-    out = {"档": "不判断"}
+    out = {"档": "不判断", "色块字段版本": 1, "重仓倍数": None, "重仓量少": False}
     if a is None or b is None:
         out["理由"] = "、".join(f"{n} 没收到竞价快照" for n, x in zip(names, (a, b)) if x is None)
         return out
@@ -308,7 +310,9 @@ def judge(a: dict | None, b: dict | None, close1, close2, t: float, gate, names=
         why.append(f"合计 {vol + book:+d}{locked}；{v1_why} → {SAY[v1]}" + ("（盘口缺一边，按 v1）" if mix is not None else ""))
     if heavy and out["档"] in ("真", "半真"):  # 大机会：重仓标记（浮层上贴不贴看 HEAVY_SHOW）
         # 倍数往下截一位（不四舍五入）：浮层拿这个字判「重」（≥ 3 倍），2.96 不能写成 3.0（11-08 审查）
-        out["重仓标记"] = " ".join([f"重{math.floor(times * 10 + 1e-9) / 10:.1f}"] + ["腿2秒进"] * out["主力动得少"] + ["量少"] * few)
+        out["重仓倍数"] = math.floor(times * 10 + 1e-9) / 10
+        out["重仓量少"] = bool(few)
+        out["重仓标记"] = " ".join([f"重{out['重仓倍数']:.1f}"] + ["腿2秒进"] * out["主力动得少"] + ["量少"] * few)
         why.append(f"重仓标记「{out['重仓标记']}」：立刻能成交那边偏出门槛 {times:.1f} 倍"
                    + (f"；主力竞价跳了 {g2:+.0f} 档、腿1 {g1:+.0f} 档，主力动得少，腿2 要秒进" if out["主力动得少"] else "")
                    + (f"；冷门腿竞价只占持仓 {out['冷门腿竞价占持仓‰']:.2f}‰，能成交的手数少" if few else ""))
@@ -458,7 +462,7 @@ def delivery_legs(o: datetime, c1: str, c2: str) -> list[str]:
 
 
 def evaluate(o: datetime, pairs: list, snaps: dict, closes: dict, ticks: dict, past, source: str,
-             missing: dict | None = None) -> list[dict]:
+             missing: dict | None = None, out_cache: dict | None = None) -> list[dict]:
     """每组一行：判断 + 首笔区间 + 标签上的字。snaps = {合约: 快照}，closes = {合约: 昨收}，ticks = {合约: 最小变动价位}，
     missing = {合约: 为什么没有快照（已到期、订阅不了）}。"""
     rows, missing = [], missing or {}
@@ -510,6 +514,16 @@ def evaluate(o: datetime, pairs: list, snaps: dict, closes: dict, ticks: dict, p
                 j["理由"] = (j.get("理由", "") + f"；薄大：腿2 要吃{side}盘，第二档离第一档 {j['腿2台阶2']:g} 档（≥ {THIN_STEP}），"
                             f"{side}一到{side}五 {j['腿2要吃五档']} 手、是平时（{j['腿2平时']:g} 手）的 {j['腿2厚薄倍']:.2f} 倍"
                             "（sc 两年回放这种腿2 晚半秒多半亏，浮层顶替「重」）")
+        if not bad:  # 出界（11-15，出界.py）：out_cache = 天勤 5 分钟线算好的前 40 节高低，没有就用 数据/ 里记下的昨收价差
+            try:
+                ox = ob.judge(j, f"{c1}-{c2}", p1, p2, o, out_cache)
+            except Exception as e:  # 只是加个标记，出错不能耽误判断
+                ox = {"出界": "不够", "出界依据": f"没算成（{type(e).__name__}）"}
+            j |= ox
+            if ox.get("出界") == "界内":
+                j["理由"] = (j.get("理由", "") + f"；界内：竞价价差 {j['针']:g} 没顺着针冲出前 {ox['出界节数']} 节昨收价差"
+                            f"（{ox['近40节低']:g} ~ {ox['近40节高']:g}，{ox['出界依据']}），两年回放界内的 ✅▲ 正滑只拿一半时每个半年都亏，"
+                            "浮层贴灰框「界内」、色块降一级")
         fit = range_fit(past, o, key) if key in FIT else None
         rg = fit_range(j, t, fit)
         row = {"开盘": f"{o:%Y-%m-%d %H:%M}", "组合": f"{c1}-{c2}", "腿1": c1, "腿2": c2,
@@ -748,12 +762,27 @@ def close_avg(api, s: str, o: datetime, n: int = None, df: pd.DataFrame = None):
     # 只有时间更新、累计量额没变的盘前快照不算新成交。
     if ((df["t"] > e) & (df["volume"] > 0) & ((dv != 0) | (da != 0))).any():
         return None
-    w = (df["t"] > e - pd.Timedelta(seconds=n)) & (df["t"] <= e) & (dv > 0) & (da > 0) & (gap <= pd.Timedelta(minutes=10))
+    # 11-15 修：夜盘 20:57 取下午 15:00 收盘的序列时，sc2612、fu2612 这类近月冷门腿会混进更早时段的成交
+    # （11-10 ~ 11-13 夜盘 4 次，近月腿偏到全天均价那边 30–45 档；11-13 fu2612 收盘前 30 秒成交全在 4432–4441，算出约 4387）。
+    # 只看收盘前 n 秒 + 10 分钟这一段：去掉累计量为 0 的盘前快照、累计量比前面小的旧快照，再按相邻两张的增量算。
+    seg = df[(df["t"] > e - pd.Timedelta(seconds=n) - pd.Timedelta(minutes=10)) & (df["t"] <= e) & (df["volume"] > 0)]
+    seg = seg[seg["volume"] >= seg["volume"].cummax()]
+    dv, da, gap = seg["volume"].diff(), seg["amount"].diff(), seg["t"].diff()
+    w = (seg["t"] > e - pd.Timedelta(seconds=n)) & (dv > 0) & (da > 0) & (gap <= pd.Timedelta(minutes=10))
     v = dv[w].sum()
-    mult = num(api.get_quote(s).volume_multiple)
+    q = api.get_quote(s)
+    mult = num(q.volume_multiple)
     if not v or not mult:
         return None
-    return round(float(da[w].sum() / (v * mult)), 6)
+    avg = float(da[w].sum() / (v * mult))
+    # 再兜一层：均价必须落在这段成交价（窗口里每张的最新价 + 窗口前一张）的范围里，差一档以内；不在就交给 close_of 用最后一笔
+    pos = [seg.index.get_loc(i) for i in seg.index[w]]
+    px = seg["last_price"].iloc[sorted(set(pos) | {max(p - 1, 0) for p in pos})]
+    t1 = num(q.price_tick) or 0
+    if px.notna().any() and not (px.min() - t1 - 1e-9 <= avg <= px.max() + t1 + 1e-9):
+        print(f"{s} 收盘前 {n} 秒均价 {avg:.4f} 不在这段成交价 {px.min():g} ~ {px.max():g} 里，昨收改用最后一笔")
+        return None
+    return round(avg, 6)
 
 
 def close_of(api, s: str, before: dict, o: datetime, df: pd.DataFrame = None, late: bool = False):
@@ -798,9 +827,27 @@ def put(f: Path, data: dict) -> None:
 
 
 def result_json(rows: list, state: dict, note: str, page: Path) -> dict:
-    return state | {"状态": "结果", "红": False, "提示": note, "网页": str(page),
-                    "组合": {r["组合"]: {"档": r["档"], "符号": r["符号"], "文字": r["文字"], "盘口": book_of(r), "标记": tags_of(r), "腿2倍": leg2_times(r)}
+    from 色块规则 import RULE_VERSION
+    from 运行配置 import PROFILE
+    return state | {"状态": "结果", "红": False, "提示": note, "网页": str(page), "规则版本": RULE_VERSION, "运行版本": PROFILE,
+                    "组合": {r["组合"]: {"档": r["档"], "符号": r["符号"], "文字": r["文字"], "盘口": book_of(r), "标记": tags_of(r), "腿2倍": leg2_times(r), "色块输入": sizing_facts(r).to_dict()}
                            for r in rows}}
+
+
+def sizing_facts(r: dict):
+    """新数据直接使用事实字段；旧 CSV 缺新字段时走集中兼容解析。"""
+    from 色块规则 import Facts, from_tags
+    if num(r.get("色块字段版本")) != 1:
+        return from_tags(r["组合"], r["档"], tags_of(r), leg2_times(r))
+    p, kind = r["品种"], r["档"]
+    thin = p in BOOK_SHOW and r.get("薄大") == "薄大"
+    light = not thin and p in FEE_SKIP and r.get("不重") == "不重"
+    heavy = not thin and not light and p in HEAVY_SHOW and num(r.get("重仓倍数")) is not None
+    leg2 = (heavy and r.get("主力动得少") == True) or (LEG2_ALWAYS and leg2_slow(r))
+    return Facts(rv.product_of(r["组合"]), kind, num(r["重仓倍数"]) if heavy else None,
+                 bool(leg2), leg2_times(r), thin, light, heavy and r.get("重仓量少") == True,
+                 r.get("小针") == "小针", r.get("换月") if r.get("换月") in ("换月", "换月2", "换月！") else None,
+                 bool(ob.ON and r.get("出界") == "界内" and kind in ("真", "半真")))
 
 
 def book_of(r: dict) -> list:
@@ -841,6 +888,8 @@ def tags_of(r: dict) -> list:
         out.append(["腿2秒进", TAG_STYLE["腿2秒进"]])
     if leg2_strong(r):
         out = [["腿2秒进！", st] if w == "腿2秒进" else [w, st] for w, st in out]
+    if ob.ON and r.get("出界") == "界内" and r.get("档") in ("真", "半真"):  # 11-15 出界：灰框「界内」，色块降一级（竞价浮层.verdict）
+        out.append(["界内", TAG_STYLE["界内"]])
     return out
 
 
@@ -998,7 +1047,7 @@ def build_page(rows: list, o: datetime, info: dict) -> str:
                     "小针（针没出门槛、盘口托得远，浮层贴青框、色块小）" + ("、腿2秒进" if LEG2_ALWAYS and leg2_slow(r) else "") if r.get("小针") == "小针" else
                     ("腿2秒进！（主力动得少、腿2 自己跳 ≥ 2 倍门槛）" if leg2_strong(r) else "腿2秒进（主力动得少）") if LEG2_ALWAYS and leg2_slow(r) else "",
                     ov.get(r["组合"], ""), rv.Raw(f"<span class='why'>{rv.esc(r.get('理由', ''))}</span>")])
-    body.append(rv.table(["", "组合", "首笔区间", "猜首笔", "近（浮层「近」）", "首笔半（浮层「远」）", "远档", "两层手数", "昨收价差", "针", "针偏几档", "冷门腿竞价占持仓‰", "竞价后持仓变化",
+    body.append(rv.table(["", "组合", "首笔区间", "猜首笔", "近（历史对照）", "首笔估（原首笔半）", "远档（历史对照）", "两层手数", "昨收价差", "针", "针偏几档", "冷门腿竞价占持仓‰", "竞价后持仓变化",
                           "立刻能卖", "立刻能买", "托住针", "立刻能成交几倍门槛", "合计", "跳空档 腿1 / 主力", "重仓标记", "外盘", "理由"], tab))
     mixed = "，".join(f"{'、'.join(ps)} 系数 {k}" for k, ps in grouped(MIX).items())
     fits = list(dict.fromkeys(f"{r['品种']}：{r['区间依据']}" for r in rows if r.get("区间依据") and r.get("保留比例依据") is None))
@@ -1063,11 +1112,6 @@ def wait_overlay(proc) -> None:
         print("浮层到时间还没关（它自己最多开 10 分钟）")
 
 
-def board_and_list() -> list:
-    """要判断的组合：看板上的（按格子顺序）+ 合约.txt 里的，去重。"""
-    pairs = [tuple(p) for p in fl.board_pairs(fl.read_board())]
-    pairs += [tuple(x.split(",")) for x in tick.read_list() if "," in x]
-    return list(dict.fromkeys(pairs))
 
 
 # ---------- 回放 ----------
@@ -1315,7 +1359,7 @@ def live(o: datetime, pairs: list, jf: Path, state: dict, page: Path, skew: floa
                 missing[s] = "没取到竞价前的状态"
         snaps = {s: snap_from_quote(quotes[s], before[s], o, carry) for s in got if s in before}
         ticks = {s: num(q.price_tick) for s, q in quotes.items()}
-        rows = evaluate(o, pairs, snaps, closes, ticks, past, "实盘", missing)
+        rows = evaluate(o, pairs, snaps, closes, ticks, past, "实盘", missing, ob.read_cache(o))
         short = {s.split(".")[-1]: v for s, v in src.items()}  # 结果行里的腿是 ag2612，src 的键是 SHFE.ag2612（11-08 审查：原来永远对不上）
         for r in rows:
             r["昨收来源"] = "/".join(short.get(r.get(n), "") for n in ("腿1", "腿2"))
@@ -1363,6 +1407,8 @@ def run_live(force: bool, overlay: bool) -> None:
     note = clock_note(skew)
     put(jf, state | {"状态": "等待", "红": False, "提示": f"竞价判断：等 {o - AUCTION:%H:%M}（正在连天勤{'；' + note if note else ''}）"})
     proc = start_overlay(jf) if overlay else None
+    if ob.ON:  # 出界区间：连天勤之前另开进程取 5 分钟线（平时 7 秒，最多等 30 秒），没算成就用 数据/ 里记下的昨收价差
+        ob.run_prep(name)
     if ROLL_ALL:  # 换月要上一交易日的成交量：后台补下上期所每日行情（同事版没有 17:30 仓储取数），不耽误连天勤；59 分时没下完就用已有的
         import threading
         import 主力表 as zl

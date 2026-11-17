@@ -3,7 +3,11 @@
 
 全天录（11-09 晚他定的，11-10 早上起）：白天 8:58–15:01、夜盘 20:58–次日 2:31，写进 数据/套利盘口/套利盘口_开盘日期_时间_全天.csv（11-09 晚那份是只录开盘的，文件名带「开盘」）。
 看的时候注意：「和上一行比变了才记」，第一张是全部合约，没记的时刻照上一行算。
+11-15 起最后多三列「最高价、最低价、开盘价」：套利合约的最新价、成交量天勤不给（成交量交易所本来就记到两条腿上），
+但最高 / 最低 / 开盘只有套利单真成交才会变——某行最高或最低变了，就是那半秒里有套利单在新高 / 新低成交（看不到手数，没创新高新低的成交看不到）。
+11-14 以前的文件没有这三列。
 合约：全部套利合约 + 它们的两条腿 + 看板.txt、合约.txt 里的单腿（fu、bu、hc 没有套利合约，单腿照录）。
+11-16 起加股指 IF、IC、IM 在挂的四个合约（IH 不录），只录早上 9:24–9:35（STOCK_FROM / STOCK_TO），天勤只给一档盘口；股指没有夜盘，夜盘文件里没有它们。
 
 平时不用手动跑：Windows 任务计划「套利盘口录制」每天 20:56、8:56 启动，录到 2:31、15:01 自己退出。
 用法（在本文件夹里）：
@@ -32,9 +36,11 @@ import 开盘预估 as pre  # noqa: E402  有没有这次开盘（节假日、�
 from 套利盘口查询 import EXCHANGES, TqApi, list_combos, load_auth, num  # noqa: E402
 
 TEST_DIR = HERE.parent / "测试" / "2026-11-09_套利盘口录制"
+STOCK_INDEX = ("IF", "IC", "IM")  # 11-16 起股指也录（他定的，IH 不录）：在挂的四个合约都录，组合 = 另外三个 − 主力（成交量最大），分析时自己减
+STOCK_FROM, STOCK_TO = "09:24:00", "09:35:00"  # 11-16 他改：股指只录早上开盘五分钟（9:25 集合竞价前 1 分钟起，到 9:35），按本机时间
 LEVELS = list(enumerate("一二三四五", start=1))
 HEAD = ["本机时间", "合约", "行情时间", "最新价", "成交量", "持仓量"] + [
-    f"{side}{n}{what}" for _, n in LEVELS for side in "买卖" for what in "价量"]
+    f"{side}{n}{what}" for _, n in LEVELS for side in "买卖" for what in "价量"] + ["最高价", "最低价", "开盘价"]
 PLAIN = re.compile(r"\b(?:SHFE|INE)\.[a-z]+\d{4}\b")
 
 
@@ -72,7 +78,9 @@ def symbols(api) -> tuple[list, int]:
         ex, pair = s.split(".SP ")
         legs |= {f"{ex}.{x}" for x in pair.split("&")}
     alive = {x for ex in EXCHANGES for x in api.query_quotes(ins_class="FUTURE", exchange_id=ex, expired=False)}
-    return combos + sorted(legs & alive), len(combos)
+    stock = {x for x in api.query_quotes(ins_class="FUTURE", exchange_id="CFFEX", expired=False)
+             if x.split(".")[1][:2] in STOCK_INDEX}
+    return combos + sorted(legs & alive) + sorted(stock), len(combos)
 
 
 def row(s: str, q) -> list:
@@ -82,6 +90,8 @@ def row(s: str, q) -> list:
     out = [s, str(q.datetime)[:23], show(q.last_price), show(q.volume), show(q.open_interest)]
     for i, _ in LEVELS:
         out += [show(q[f"bid_price{i}"]), show(q[f"bid_volume{i}"]), show(q[f"ask_price{i}"]), show(q[f"ask_volume{i}"])]
+    # 11-15 加在最后：天勤不给套利合约的最新价、成交量，但给最高 / 最低 / 开盘，它们只有套利单真成交才会变
+    out += [show(q.highest), show(q.lowest), show(q.open)]
     return out
 
 
@@ -101,7 +111,10 @@ class Sink:
 
     def write(self, quotes: dict):
         stamp = f"{datetime.now():%Y-%m-%d %H:%M:%S.%f}"[:-3]
+        stock_on = STOCK_FROM <= stamp[11:19] < STOCK_TO
         for s, q in quotes.items():
+            if not stock_on and s.startswith("CFFEX."):
+                continue
             r = row(s, q)
             if self.last.get(s) != r:
                 self.last[s] = r

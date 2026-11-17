@@ -1,4 +1,6 @@
-"""色块对账：真钱按色块对账——浮层贴「重 / 打 / 小 / 关」的格子，他两个号开盘实际做了几格、多少手、真实赚亏多少。
+"""色块对账：真钱按色块对账——浮层贴「重 / 打 / 小 / 关」的格子，他两个号和老陆开盘实际做了几格、多少手、真实赚亏多少。
+11-11 起加了老陆（本脚本自己配对，见 sync_laolu），合计按柜台：账号 A、B = 盛立、老陆 = 益达。
+11-13 起益达分三个号各算各的（老陆旧版 / 超十跳版 / 益达原版，见 YIDA），成交记录在 委托记录/号/日期_号_成交记录.csv。
 
 11-10 他定的。规则七（开盘复盘.py 记分卡）按色块统计的是**模拟**（每格一手、程序版·正滑一半）；这里只看真实成交。
 跑法（在本文件夹里）：python 色块对账.py        成交复盘.py 跑完会顺带调一次（出错只打印，不影响成交复盘）
@@ -32,7 +34,7 @@ sys.path.insert(0, str(HERE))
 import 成交复盘 as cf  # noqa: E402  顺带加载 venv 里的 pandas；配对、账本、乘数都用它的
 import pandas as pd  # noqa: E402
 
-from 开盘复盘 import Raw, esc, fmt, num, page, table  # noqa: E402  网页样式跟成交复盘一样
+from 报表格式 import Raw, esc, fmt, num, page, table  # noqa: E402  网页样式跟成交复盘一样
 
 PAIRS, PAGES = cf.PAIRS, cf.PAGES
 REC_FILE = cf.REC_FILE  # 开盘tick/复盘数据/开盘复盘.csv
@@ -45,6 +47,58 @@ LEVEL_NOTE = {"重": "重（上手数）", "打": "打（照平时打）", "小"
               "无色块": "无色块（○ 没针 / ？ 不判断，浮层不贴色块）", "没对上": "没对上（开盘复盘.csv 里没有这一格）"}
 SYMBOL = {"真": "✅", "半真": "▲", "假": "❌", "没针": "○", "不判断": "？"}  # 同 竞价判断.SYMBOL
 EPS = 1e-9
+ORDERS = cf.TRADE_ROOT / "委托记录"  # 委托复盘（order-review）存的 日期_谁_成交记录.csv
+# 益达的号（11-13 起分三个，各在 委托记录/ 下自己的子文件夹，文件名 日期_号_成交记录.csv）：
+#   老陆旧版 = 老陆的号 11-06 ~ 11-13（原来叫「老陆」）；超十跳版 = 同一个号改成超 10 跳挂价以后；益达原版 = 益达新开、程序不改的号（对照）。
+#   老陆旧版 → 超十跳版 是同一个号，跨这一天拿着的仓在超十跳版里算「期初仓位」（不知道开在多少）。
+YIDA = ("老陆旧版", "超十跳版", "益达原版")
+# 按柜台合计（11-11 他定的）：账号 A、B 都是盛立、合起来算；益达三个号各算各的（要互相对比）。别的号单列。
+GROUPS = {"A": "盛立（账号A+B）", "B": "盛立（账号A+B）", **{w: f"益达（{w}）" for w in YIDA}}
+
+
+def group_of(acct: str) -> str:
+    return GROUPS.get(acct, f"账号{acct}")
+
+
+# ---------- 老陆的成交（11-11 加） ----------
+
+def sync_laolu(again: tuple = ()) -> list[str]:
+    """委托记录/号/日期_号_成交记录.csv（号 = YIDA 里的三个）→ 配对明细/日期_账号号_*（整理.csv、配对.json、配对.md），只配新的或改过的；
+    again 里写的交易日强制重配（在 python 里调 sync_laolu(("2026-11-06", "2026-11-11"))）。
+    配法同 成交复盘.pair（腿2 按合约.txt，au 补 au2612）：跨品种四组、倒着挂的都由 成交复盘.assign_legs 自己认
+    （11-12 改：原来这里是「腿2 先成交就把成交编号重排」，小草说腿2 不可能先成交，那其实是倒着挂或跨品种）。返回这次配了哪几天。"""
+    done = []
+    skill, leg2 = None, None
+    for src in sorted(f for w in YIDA for f in (ORDERS / w).glob(f"????-??-??_{w}_成交记录.csv")):
+        day, w = src.name[:10], src.parent.name
+        js = PAIRS / f"{day}_账号{w}_配对.json"
+        if day not in again and js.exists() and js.stat().st_mtime >= src.stat().st_mtime:
+            continue
+        if skill is None:
+            skill, leg2 = cf.load_skill(), cf.leg2_map()
+            leg2.setdefault("au", "au2612")
+        norm = PAIRS / f"{day}_账号{w}_整理.csv"
+        cf.normalize(src, day, norm)
+        res = cf.pair_norm(norm, skill, leg2)
+        js.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+        (PAIRS / f"{day}_账号{w}_配对.md").write_text(skill.render_markdown(res), encoding="utf-8")
+        done.append(f"{w} {day}")
+    return done
+
+
+def unpaired_open(acct: str, days: list[str]) -> list[str]:
+    """开盘 10 秒里没配上的成交（钱没算进来），按「日期 合约 手数」列出来。"""
+    out = []
+    for d in days:
+        res = json.loads((PAIRS / f"{d}_账号{acct}_配对.json").read_text(encoding="utf-8"))
+        q = {}
+        for x in res.get("异常", []):
+            tm = str(x.get("时间", ""))
+            if tm[11:16] in ("21:00", "09:00") and tm[17:19].isdigit() and int(tm[17:19]) < cf.OPEN_SECONDS:
+                k = (tm[:16], x.get("合约", ""))
+                q[k] = q.get(k, 0) + (num(x.get("剩余未配手数")) or 0)
+        out += [f"{k[0]} {k[1]} {fmt(v, 0)} 手" for k, v in sorted(q.items())]
+    return out
 
 
 # ---------- 读 ----------
@@ -252,6 +306,13 @@ def attach(cells: list[dict], rec: pd.DataFrame) -> None:
     live = {}  # 按开盘缓存当时的判断基准，兼容未保存「判断昨收价差」的旧复盘 CSV
     for c in cells:
         r = idx.get((c["开盘"], c["组合"]))
+        if r is None and "-" in c["组合"]:  # 11-11：主力换了、配对用的腿2 和看板反过来（老陆 11-06 的 ag2612-ag2702 = 看板 ag2702-ag2612），
+            l1, l2 = c["组合"].split("-", 1)  # 名字倒过来、方向反过来、价差取负，是同一个仓，钱不变
+            rr = idx.get((c["开盘"], f"{l2}-{l1}"))
+            if rr is not None:
+                r = rr
+                c["组合"], c["方向"] = f"{l2}-{l1}", {"空开": "多开", "多开": "空开"}.get(c["方向"], c["方向"])
+                c["_开"], c["_平"] = -c["_开"], -c["_平"]
         c["开在"] = c["_开"] / c["手数"] if c["手数"] > EPS else None
         c["平在"] = c["_平"] / c["_平手"] if c["_平手"] > EPS else None
         c["净"] = c["毛"] - c["费"] if c["算得了手"] > EPS else None
@@ -334,7 +395,7 @@ def sum_row(name, acct, s) -> list:
             money(s["每手净"]), f"{s['算不了格']} 格 / {lots(s['算不了手'])} 手" if s["算不了手"] > EPS else ""]
 
 
-SUM_HEAD = ["色块", "号", "做了几格", "手数（全部）", "算得了的手数", "毛盈亏（元）", "手续费", "净盈亏（元）", "每手净（元）", "算不了"]
+SUM_HEAD = ["色块", "柜台", "做了几格", "手数（全部）", "算得了的手数", "毛盈亏（元）", "手续费", "净盈亏（元）", "每手净（元）", "算不了"]
 
 
 def cell_row(c: dict, full: bool = False) -> list:
@@ -367,15 +428,24 @@ def write_csv(cells: list[dict]) -> None:
 
 
 def write_html(cells: list[dict], olds: list[dict], cover: dict, rec: pd.DataFrame) -> None:
-    accts = sorted(cover["days"])
+    order = lambda a: (a in YIDA, YIDA.index(a) if a in YIDA else 0, a)
+    accts = sorted(cover["days"], key=order)
+    groups = list(dict.fromkeys(group_of(a) for a in accts))
+    members = {g: [a for a in accts if group_of(a) == g] for g in groups}
+    lab = lambda a: a if a in YIDA else f"账号{a}"
     by = lambda f: [c for c in cells if f(c)]
+    ing = lambda cs, g: [c for c in cs if group_of(c["号"]) == g]
     body = [f"<h1>真钱按色块对账</h1><p class='meta'>生成于 {datetime.now():%Y-%m-%d %H:%M}。"
-            f"成交记录：{'；'.join(f'账号{a} {v[0]} ~ {v[-1]}（{len(v)} 个交易日）' for a, v in cover['days'].items())}。"
+            f"成交记录：{'；'.join(f'{lab(a)} {v[0]} ~ {v[-1]}（{len(v)} 个交易日）' for a, v in sorted(cover['days'].items(), key=lambda kv: order(kv[0])))}。"
             "逐格明细另存 成交/配对明细/色块对账.csv。</p>"]
+    lost = {a: unpaired_open(a, cover["days"][a]) for a in accts}
+    if any(lost.values()):
+        body.append("<p class='note'>开盘 10 秒里有成交没配上、钱没算进来（多半是跨品种或腿2 先成交又没配好，要手算）："
+                    + "；".join(f"{lab(a)}：{'、'.join(v)}" for a, v in lost.items() if v) + "。</p>")
     body.append(
         "<h2>先看这里</h2><ul class='note'>"
         f"<li><b>开盘单</b> = 开仓第一笔成交在开盘后 {cf.OPEN_SECONDS} 秒内（21:00:00–21:00:{cf.OPEN_SECONDS:02d}、9:00:00–9:00:{cf.OPEN_SECONDS:02d}）的价差组合，"
-        "和成交复盘网页「开盘」一节同一口径。同一个号、同一次开盘、同一组合、同一方向算一格；合计行的格数是两个号合起来、同一格只算一次。</li>"
+        "和成交复盘网页「开盘」一节同一口径。同一个号、同一次开盘、同一组合、同一方向算一格。<b>按柜台合计</b>：账号 A、B 都是盛立，合起来算；益达三个号各算各的：老陆旧版（老陆的号 11-06 ~ 11-13）、超十跳版（同一个号改超 10 跳挂价以后）、益达原版（新开、程序不改的对照号），成交记录来自 委托记录/号/日期_号_成交记录.csv；老陆旧版 → 超十跳版 跨过去的隔夜仓在超十跳版里算期初仓位。合计行同一格只算一次。</li>"
         "<li><b>盈亏按价差算</b>（不用逐笔）：(平仓价差 − 开仓价差) × 手数 × 乘数，空开反过来，再减手续费。当天平的用配对结果；"
         "隔夜平的按价差账本往后找到平掉那天（和成交复盘网页同一本账，先开先平）；隔夜平的开仓手续费是按开仓那天开盘 10 秒内这两条腿的每手手续费估的。</li>"
         "<li><b>算不了</b>：还没平、中间跨过缺成交记录的交易日、被账本调整拿掉的，不算进钱里，单独写手数。</li>"
@@ -388,11 +458,11 @@ def write_html(cells: list[dict], olds: list[dict], cover: dict, rec: pd.DataFra
         sub = by(lambda c, lv=lv: c["色块"] == lv)
         if not sub and lv in ("无色块", "没对上"):
             continue
-        for a in accts:
-            rows.append(sum_row(LEVEL_NOTE[lv] if a == accts[0] else "", f"账号{a}", summary([c for c in sub if c["号"] == a])))
+        for g in groups:
+            rows.append(sum_row(LEVEL_NOTE[lv] if g == groups[0] else "", g, summary(ing(sub, g))))
         rows.append(["", Raw("<b>合计</b>")] + sum_row("", "", summary(sub))[2:])
     body += ["<h2>一、按色块：实际做了几格、赚亏多少</h2>", table(SUM_HEAD, rows)]
-    tot = [sum_row("全部开盘单", f"账号{a}", summary(by(lambda c, a=a: c["号"] == a))) for a in accts]
+    tot = [sum_row("全部开盘单", g, summary(ing(cells, g))) for g in groups]
     tot.append(["", Raw("<b>合计</b>")] + sum_row("", "", summary(cells))[2:])
     body += [table(SUM_HEAD, tot),
              "<p class='note'>每手净 = 净盈亏 ÷ 算得了的手数（一手 = 一组价差，两条腿各一手）。「无色块」= 那一格没针或不判断，浮层只贴 ○ / ？。</p>"]
@@ -407,34 +477,35 @@ def write_html(cells: list[dict], olds: list[dict], cover: dict, rec: pd.DataFra
     for _, r in heavy.sort_values(["开盘", "组合"]).iterrows():
         td = day_of_opening(r["开盘"], cover["day_openings"])
         st = []
-        for a in accts:
-            if td not in cover["days"][a]:
+        for g in groups:
+            if not any(td in cover["days"][a] for a in members[g]):
                 st.append("没有成交记录")
                 continue
-            did = [c for c in cells if c["号"] == a and c["开盘"] == r["开盘"] and c["组合"] == r["组合"]]
+            did = [c for c in ing(cells, g) if c["开盘"] == r["开盘"] and c["组合"] == r["组合"]]
             st.append(f"做了 {lots(sum(c['手数'] for c in did))} 手" if did else "没做")
         if any(s == "没做" for s in st):
             rows.append([r["开盘"], r["组合"], SYMBOL.get(r["59分判断"], r["59分判断"]), text(r["色块原因"])] + st
                         + [fmt(r["程序半每手净元"]) if num(r["程序半每手净元"]) is not None else
                            fmt(r["程序半每手毛元"]) + "（毛）" if num(r["程序半每手毛元"]) is not None else
-                           "模拟没成交" if text(r["程序半成交"]) == "否" else text(r["程序半成交"])])
+                           "模拟没成交" if text(r["程序半成交"]) == "否" else text(r["程序半成交"]),
+                           text(r.get("排队模型版本")) or "旧版（未标版本）"])
     body += ["<h2>三、贴「重」却没做的</h2>",
-             table(["开盘", "组合", "判", "色块原因"] + [f"账号{a}" for a in accts] + ["参考：规则七模拟每手净元（程序半）"], rows)
-             if rows else "<p>没有（有成交记录的开盘里，贴「重」的格子至少一个号做了）。</p>",
-             "<p class='note'>只列至少一个号「没做」的；「没有成交记录」= 那天的成交记录缺。最后一列是开盘复盘里同一格的模拟（每格一手、正滑一半），只当参考，没手续费的品种是毛的或空的。</p>"]
+             table(["开盘", "组合", "判", "色块原因"] + groups + ["参考：单手排队模拟每手净元（非实盘）", "模拟版本"], rows)
+             if rows else "<p>没有（有成交记录的开盘里，贴「重」的格子每个柜台都做了）。</p>",
+             "<p class='note'>只列至少一个柜台「没做」的；「没有成交记录」= 那天的成交记录缺。最后一列是开盘复盘里同一格的模拟（每格一手、正滑一半），只当参考，没手续费的品种是毛的或空的。</p>"]
     # 表四
     rows = []
     for p in sorted({c["品种"] for c in cells}):
         sub = by(lambda c, p=p: c["品种"] == p)
         row = [p]
-        for a in accts:
-            s = summary([c for c in sub if c["号"] == a])
+        for g in groups:
+            s = summary(ing(sub, g))
             row += [s["格"], lots(s["手"]), money(s["净"])]
         s = summary(sub)
         row += [s["格"], lots(s["手"]), money(s["毛"]), fmt(s["费"]), Raw(f"<b>{money(s['净'])}</b>"), money(s["每手净"]),
                 lots(s["算不了手"]) if s["算不了手"] > EPS else ""]
         rows.append(row)
-    head = ["品种"] + [x for a in accts for x in (f"账号{a} 格", f"账号{a} 手", f"账号{a} 净")] + ["合计 格", "合计 手", "毛盈亏", "手续费", "净盈亏", "每手净", "算不了手数"]
+    head = ["品种"] + [x for g in groups for x in (f"{g} 格", f"{g} 手", f"{g} 净")] + ["合计 格", "合计 手", "毛盈亏", "手续费", "净盈亏", "每手净", "算不了手数"]
     body += ["<h2>四、按品种</h2>", table(head, rows), "<p class='note'>手 = 算得了的手数；净 = 净盈亏（元）。</p>"]
     # 表五
     idx = {(r["开盘"], r["组合"]): r for _, r in rec.iterrows()}
@@ -447,7 +518,7 @@ def write_html(cells: list[dict], olds: list[dict], cover: dict, rec: pd.DataFra
         r = idx.get((op, combo))
         r = r if r is not None and r["有tick"] else None
         blk = "没对上" if r is None else (text(r["色块"]) or "无色块")
-        rows.append([op, f"账号{a}", combo, d, src, lots(q), "" if r is None else SYMBOL.get(r["59分判断"], r["59分判断"]), blk])
+        rows.append([op, lab(a), combo, d, src, lots(q), "" if r is None else SYMBOL.get(r["59分判断"], r["59分判断"]), blk])
     body += ["<h2>五、开盘 10 秒内平掉的仓（不算开盘单，只列手数）</h2>",
              table(["开盘", "号", "组合", "方向", "平的是", "手", "判", "色块"], rows) if rows else "<p>没有。</p>",
              "<p class='note'>他的程序必须先平昨：开盘那一下要是和手上的老仓方向相反，会先平掉老仓。这些单开盘那一下也成交了，"
@@ -455,21 +526,31 @@ def write_html(cells: list[dict], olds: list[dict], cover: dict, rec: pd.DataFra
     # 覆盖
     ops = sorted(set(rec["开盘"]))
     tick_ops = set(rec.loc[rec["有tick"], "开盘"])
-    st = {}
-    for op in ops:
-        td = day_of_opening(op, cover["day_openings"])
-        have = [a for a in accts if td in cover["days"][a]]
-        st[op] = ("有" if len(have) == len(accts) else "缺" if td in cover["missing"] else
-                  "还没有成交记录" if all(td > max(cover["days"][a]) for a in accts) else
-                  "只有 " + "、".join(f"账号{a}" for a in have) if have else "缺")
-    covered = [op for op in ops if st[op] == "有"]
-    no_tick = [op for op in covered if op not in tick_ops]
+    def state(td, g):
+        ms = members[g]
+        have = [a for a in ms if td in cover["days"][a]]
+        if len(have) == len(ms):
+            return "有"
+        if have:
+            return "只有 " + "、".join(lab(a) for a in have)
+        if all(td < min(cover["days"][a]) for a in ms):
+            return "成交记录还没开始"
+        if all(td > max(cover["days"][a]) for a in ms):
+            return "还没有成交记录"
+        return "缺"
+    st = {op: [state(day_of_opening(op, cover["day_openings"]), g) for g in groups] for op in ops}
+    head6 = []
+    for i, g in enumerate(groups):
+        cov = [op for op in ops if st[op][i] == "有"]
+        head6.append(f"{g} {len(cov)} 次（{cov[0]} ~ {cov[-1]}）" if cov else f"{g} 0 次")
+    no_tick = [op for op in ops if "有" in st[op] and op not in tick_ops]
     body += ["<h2>六、覆盖了哪些开盘</h2>",
-             f"<p>有成交记录（两个号都有）的开盘 {len(covered)} 次：{covered[0] if covered else ''} ~ {covered[-1] if covered else ''}"
+             f"<p>有成交记录的开盘：{'；'.join(head6)}"
              + (f"；其中 {'、'.join(no_tick)} 没取到 tick，那次的单色块对不上（算在「没对上」）" if no_tick else "") + "。</p>",
-             table(["开盘", "交易日", "成交记录"], [[op, day_of_opening(op, cover["day_openings"]), st[op]] for op in ops if st[op] != "有"]),
-             "<p class='note'>缺的交易日（分账号）：" + "；".join(
-                 f"账号{a}：{'、'.join(ds) or '无'}" for a, ds in sorted(cover["missing_by_acct"].items())) + "。"
+             table(["开盘", "交易日"] + groups, [[op, day_of_opening(op, cover["day_openings"])] + st[op]
+                                               for op in ops if any(x not in ("有", "成交记录还没开始") for x in st[op])]),
+             "<p class='note'>只列至少一个柜台不是「有」的（老陆的成交记录开始以前的不列）。缺的交易日（分号）：" + "；".join(
+                 f"{lab(a)}：{'、'.join(ds) or '无'}" for a, ds in sorted(cover["missing_by_acct"].items())) + "。"
              "缺记录那天的开盘不知道做没做；那天前后拿着的仓，平在哪一组也说不清，算进「算不了」。</p>"]
     # 逐格
     diff = [c for c in cells if c["标记对照"] == "不一样"]
@@ -488,6 +569,12 @@ def write_html(cells: list[dict], olds: list[dict], cover: dict, rec: pd.DataFra
 
 
 def run() -> Path:
+    try:
+        new = sync_laolu()
+        if new:
+            print(f"益达成交配对：{'、'.join(new)}")
+    except Exception as e:  # noqa: BLE001  益达配不上不耽误 A、B 的对账
+        print(f"益达成交配对出错：{e}")
     rec = load_rec()
     cells, olds, cover = collect(rec)
     attach(cells, rec)

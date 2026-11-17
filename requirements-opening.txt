@@ -1,0 +1,8 @@
+# 2026-11-17 本机验证环境；仅开盘、复盘与研究工具需要。
+# futures_brief.py 与仓储解析.py 只使用 Python 标准库。
+numpy==2.5.4
+pandas==3.1.0
+pillow==12.3.0
+openpyxl==3.1.5
+requests==2.33.1
+tqsdk==3.10.3

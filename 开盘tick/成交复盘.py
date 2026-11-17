@@ -6,7 +6,7 @@
   python 成交复盘.py 2026-10-22      「成交/原始记录/」里已经有这一天的文件，直接复盘
 结果：成交/复盘网页/2026-10-22_复盘.html（给人看的），配对明细在 成交/配对明细/。
 
-一、配对：用 trade-data-analysis 技能里的配对脚本（先开先平，腿1 先成交、腿2 固定；不去重）。
+一、配对：用项目内固定版本「成交配对.py」（先开先平，腿1 先成交、腿2 固定；不去重；来源见成交配对来源.json）。
   腿2 按「合约.txt」里每个品种的腿2；合约.txt 里没有的品种（比如黄金），文件里只有两个合约时脚本自己认先成交的为腿1。
   合约.txt 里的跨品种组合（如 nr2612-ru2701，10-27 小草说要配）两腿当天都有成交时按跨品种配，腿1 是前一个合约；腿1 那个品种当天还有别的合约时不配、会打印提示。
   先后按成交编号（10-27 起导出带这一列）；老文件没有成交编号，同一秒里谁先成交只能按文件顺序（导出是最新的在前，这里倒过来）。
@@ -32,11 +32,11 @@
   应该和快期的「平仓盈亏 + 持仓盈亏 − 手续费」（盯市）差不多。
 """
 import argparse
-import importlib.util
 import json
 import re
 import shutil
 import site
+import subprocess
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -48,7 +48,7 @@ PAGES = TRADE_ROOT / "复盘网页"
 PAIRS = TRADE_ROOT / "配对明细"
 LIST_FILE = HERE / "合约.txt"
 REC_FILE = HERE / "复盘数据" / "开盘复盘.csv"
-SKILL = Path.home() / ".claude" / "skills" / "trade-data-analysis" / "scripts" / "analyze_trades.py"
+SKILL = HERE / "成交配对.py"  # 固定在项目内；来源和版本见 成交配对来源.json
 
 VENV_SITE = Path.home() / ".venvs" / "vault" / "Lib" / "site-packages"
 if VENV_SITE.exists():
@@ -57,7 +57,7 @@ sys.path.insert(0, str(HERE))
 
 import pandas as pd  # noqa: E402
 
-from 开盘复盘 import Raw, esc, fmt, num, page, table  # noqa: E402  网页样式跟开盘复盘一样
+from 报表格式 import Raw, esc, fmt, num, page, table  # noqa: E402  网页样式跟开盘复盘一样
 
 OPEN_SECONDS = 10  # 开盘后几秒内开的仓算开盘单
 RECENT_DAYS, EARLIER_DAYS = 5, 15  # 合理价差看最近 5 个交易日；趋势拿再往前 15 天比
@@ -69,6 +69,8 @@ MULT = {"au": 1000, "ag": 15, "cu": 5, "bc": 5, "al": 5, "zn": 5, "pb": 5, "ni":
         "rb": 10, "hc": 10, "ss": 5, "wr": 10, "ru": 10, "nr": 10, "br": 5, "bu": 10, "fu": 10, "lu": 10,
         "sc": 1000, "sp": 10}
 EPS = 1e-9
+# 跨品种只有这四组（11-12 小草说的）：腿1 品种 → 腿2 品种。配对时自动认，不用再手动 --leg2 bc=cu2612,nr=ru2701
+CROSS = {"nr": "ru", "hc": "rb", "bc": "cu", "lu": "fu"}
 
 
 # ---------- 读文件 ----------
@@ -155,49 +157,177 @@ def leg2_map() -> dict:
     return out
 
 
-def cross_leg2(df: pd.DataFrame, leg2: dict) -> dict:
-    """合约.txt 里的跨品种组合（如 nr2612-ru2701），两腿当天都有成交、腿1 那个品种当天又只有这一个合约时，
-    腿1 品种的腿2 就是另一个品种的合约（小草 10-27 说 nr-ru 要配）。
-    跨品种一打开，配对脚本就不再替只有两个合约的品种自己认腿2，这里按同样的规矩（先成交的是腿1）先认好。"""
-    have = set(df["合约"])
-    out = {}
-    for l1, l2 in list_pairs():
-        if prod(l1) == prod(l2) or l1 not in have or l2 not in have:
-            continue
-        if {c for c in have if prod(c) == prod(l1)} != {l1}:
-            print(f"{l1}-{l2}：{prod(l1)} 当天还有别的合约，跨品种没配")
-            continue
-        out[prod(l1)] = l2
-    if not out:
-        return {}
-    order = df.sort_values("成交编号", key=lambda x: pd.to_numeric(x, errors="coerce"), kind="stable", na_position="last") if "成交编号" in df else df
-    taken = set(out.values())
-    for p in {prod(c) for c in have} - set(out) - set(leg2):
-        members = {c for c in have if prod(c) == p}
-        if len(members) == 2 and not members <= taken:
-            first = order[order["合约"].map(prod) == p]["合约"].iloc[0]
-            out[p] = next(c for c in members if c != first)
-    return out
+def _order(df: pd.DataFrame) -> list:
+    """和配对脚本同一个先后：每行都有成交编号就按编号，否则按成交时间（同一刻按文件顺序）。返回行标签。"""
+    if "成交编号" in df.columns:
+        n = pd.to_numeric(df["成交编号"], errors="coerce")
+        if n.notna().all():
+            return list(n.sort_values(kind="stable").index)
+    return list(df["成交时间"].sort_values(kind="stable").index)
+
+
+def assign_legs(df: pd.DataFrame, leg2: dict) -> dict:
+    """先认一遍每笔成交是哪一组的哪条腿，把配对脚本自己认不了的两种挑出来（11-12 小草说的两条规矩）：
+      一、腿2 不可能先成交（程序是腿1 成交了才追腿2）。合约.txt 的腿2 先成交、后面跟着同品种另一个合约，
+          说明这一场（夜盘 / 日盘）他是倒着挂的（11-10 夜的 ss：先 ss2612、再 ss2701）。
+      二、跨品种只有 CROSS 这四组，腿2 是腿2 品种的主力（合约.txt 的腿2）。腿1 可以是腿1 品种的任何合约，
+          包括它自己的主力（老陆的 hc2701-rb2701：hc2701 同时还是 hc2705-hc2701 的腿2）。
+    做法：按成交先后走一遍，后到的成交去吃前面方向相反、同是开仓（或同是平仓）的待配腿1；
+      能吃的有三种：正常（它是那个品种的腿2）、跨品种、倒着挂；同时有几种可吃时跟着最近成交的那笔腿1 走。
+      一笔成交只当一种腿，吃不完的剩下算没配上。倒着挂按「品种 + 场次」定：只有倒过来能让没配上的手数变少才算。
+    配对脚本每个品种只能有一个腿2，所以挑出来的跨品种 / 倒着挂成交临时改个名字（品种后面加 zz / zy 和一个字母），
+      各自当一个只有两个合约的品种去配，配完再改回来（unalias）；倒着挂的组合再翻回合约.txt 的写法（flip_reversed）。
+    返回 dict(use=给配对脚本的腿2, rename={行标签: 临时合约名}, flips={倒着配出来的组合名}, notes=[说明], leg2=每个品种真正的腿2)。"""
+    order = _order(df)
+    qcol = next(c for c in ("成交手数", "成交数量", "手数", "数量") if c in df.columns)
+    C, P = df["合约"].to_dict(), df["合约"].map(prod).to_dict()
+    qty = pd.to_numeric(df[qcol].str.replace(",", ""), errors="coerce").fillna(0).to_dict()
+    side = {i: "B" if "买" in str(df.at[i, "买卖"]) else "S" for i in order}
+    off = {i: "open" if "开" in str(df.at[i, "开平"]) else "close" for i in order}
+    hour = pd.to_datetime(df["成交时间"], errors="coerce").dt.hour
+    sess = {i: "日盘" if 8 <= (hour[i] if pd.notna(hour[i]) else 12) < 18 else "夜盘" for i in order}
+
+    L = {p: v for p, v in leg2.items() if p in set(P.values())}
+    for p in set(P.values()) - set(L):  # 合约.txt 没写的品种（如黄金）只有两个合约：先成交的是腿1
+        members = [C[i] for i in order if P[i] == p]
+        if len(set(members)) == 2:
+            L[p] = next(c for c in members if c != members[0])
+    own = lambda p: L[p] if p in L and prod(L[p]) == p else None  # 这个品种自己的主力腿2（手动指到别的品种的不算）
+
+    def run(rev: set):
+        pend, typ, lost = [], {}, 0.0  # pend: [行, 剩余手数, 桶]
+        for i in order:
+            c, p, rem = C[i], P[i], qty[i]
+            cand = []
+            for e in pend:
+                j = e[0]
+                if e[1] <= EPS or off[j] != off[i] or side[j] == side[i] or C[j] == c:
+                    continue
+                d, q = C[j], P[j]
+                if (q, sess[j]) in rev:
+                    b = ("r", d, c) if q == p and d == L[q] else None
+                elif L.get(q) == c:
+                    b = ("n", c, c)
+                elif CROSS.get(q) == p and (q not in L or prod(L[q]) == q) and own(p) in (None, c):
+                    b = ("x", d, c)
+                else:
+                    b = None
+                if b and e[2] in (None, b):
+                    cand.append((e, b))
+            if cand:
+                b = cand[-1][1]  # 跟着最近成交的那笔腿1
+                typ[i] = (b, 2)
+                for e, eb in cand:
+                    if eb != b or rem <= EPS:
+                        continue
+                    take = min(rem, e[1])
+                    e[1] -= take
+                    rem -= take
+                    e[2] = b
+                    typ[e[0]] = (b, 1)
+                lost += rem
+            else:
+                pend.append([i, rem, None])
+        return typ, lost + sum(e[1] for e in pend)
+
+    rev = set()
+    typ, lost = run(rev)
+    first = {}
+    for i in order:
+        first.setdefault((P[i], sess[i]), C[i])
+    for (p, s), c in sorted(first.items()):
+        if own(p) == c and any(P[i] == p and sess[i] == s and C[i] != c for i in order):
+            t2, l2 = run(rev | {(p, s)})
+            if l2 < lost - EPS:
+                rev.add((p, s))
+                typ, lost = t2, l2
+
+    buckets, rename = {}, {}
+    for i in order:
+        b, role = typ.get(i, (None, 0))
+        if b and b[0] in "xr":
+            k = buckets.setdefault(b, len(buckets))
+            tag = chr(97 + k // 26) + chr(97 + k % 26) if k >= 26 else chr(97 + k)
+            rename[i] = P[i] + ("zz" if role == 1 else "zy") + tag + re.search(r"\d+", C[i])[0]
+    left = {C[i] for i in order if i not in rename}
+    use = {p: v for p, v in L.items() if any(prod(c) == p for c in left)}
+    for b, k in buckets.items():
+        l1 = next(rename[i] for i in order if typ.get(i) == (b, 1))
+        l2 = next(rename[i] for i in order if typ.get(i) == (b, 2))
+        use[prod(l1)] = l2
+    notes = [f"{b[1]}-{b[2]}：" + ("跨品种，自动认的" if b[0] == "x" else f"倒着挂的（{b[1]} 先成交），记成合约.txt 的写法 {b[2]}-{b[1]}")
+             for b in buckets]
+    return dict(use=use, rename=rename, flips={f"{b[1]}-{b[2]}" for b in buckets if b[0] == "r"}, notes=notes, leg2=L)
+
+
+def unalias(x):
+    """assign_legs 临时改的合约名（hczza2701、rbzya2701）改回来。"""
+    if isinstance(x, str):
+        return re.sub(r"\b([a-z]+?)z[zy][a-z]{1,2}(\d+)\b", r"\1\2", x)
+    if isinstance(x, list):
+        return [unalias(v) for v in x]
+    if isinstance(x, dict):
+        return {k: unalias(v) for k, v in x.items()}
+    return x
+
+
+def flip_reversed(res: dict, flips: set) -> None:
+    """倒着挂配出来的组合（ss2612-ss2701 多开 −85）翻回合约.txt 的写法（ss2701-ss2612 空开 85）：是同一个仓，钱不变。
+    这样看板、tick 复盘、价差账本里它还是同一个名字。"""
+    turn = {"多开": "空开", "空开": "多开", "多平": "空平", "空平": "多平"}
+    neg = lambda v: None if v is None else (0.0 if v == 0 else -v)
+
+    def name(x):
+        a, b = x["组合"].split("-", 1)
+        x["组合"] = f"{b}-{a}"
+
+    for key, dcol, pcols in (("交易明细", "开仓方向", ("开仓点位", "平仓点位")), ("未平仓组合", "方向", ("开仓点位",)),
+                             ("期初仓位平仓", "平仓方向", ("平仓点位",)), ("异常", "方向", ()), ("组合汇总", None, ())):
+        for x in res.get(key, []):
+            if x.get("组合") not in flips:
+                continue
+            name(x)
+            if dcol and x.get(dcol) in turn:
+                x[dcol] = turn[x[dcol]]
+            for c in pcols:
+                x[c] = neg(x.get(c))
+            for a, b in (("腿1开仓均价", "腿2开仓均价"), ("腿1平仓均价", "腿2平仓均价")):
+                if a in x and b in x:
+                    x[a], x[b] = x[b], x[a]
 
 
 def load_skill():
-    spec = importlib.util.spec_from_file_location("analyze_trades", SKILL)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    """兼容原调用名；不再加载个人目录中会浮动的外部脚本。"""
+    import 成交配对
+    return 成交配对
+
+
+def pair_norm(norm: Path, skill, leg2: dict) -> dict:
+    """配一份整理好的成交（整理.csv）：先 assign_legs 认腿，再交给配对脚本，结果里的合约名、组合写法都还原好。
+    有跨品种 / 倒着挂时，交给配对脚本的是旁边一份「…_整理_改名.csv」（只改了合约名），整理.csv 本身不动。"""
+    df = pd.read_csv(norm, encoding="utf-8-sig", dtype=str)
+    a = assign_legs(df, leg2)
+    src = norm
+    if a["rename"]:
+        src = norm.with_name(norm.stem + "_改名.csv")
+        df.assign(合约=[a["rename"].get(i, c) for i, c in df["合约"].items()]).to_csv(src, index=False, encoding="utf-8-sig")
+    allow_cross = bool(a["rename"]) or any(prod(v) != p for p, v in a["use"].items())  # --leg2 手动指定跨品种（如 nr=ru2701）也要打开
+    # 临时名只用于认两腿；在配对器开平 FIFO 前还原，不能配完才翻方向。
+    names = {alias: str(df.at[i, "合约"]) for i, alias in a["rename"].items()}
+    res = unalias(skill.analyze(str(src), "utf-8-sig", {}, 0, allow_cross, a["use"], False,
+                               contract_names=names, reversed_pairs=[tuple(x.split("-")) for x in a["flips"]]))
+    res["数据概况"]["固定腿2"] = a["leg2"]
+    res["数据概况"]["自动认的组合"] = a["notes"]
+    for n in a["notes"]:
+        print(f"  {n}")
+    return res
 
 
 def pair(day: str, acct: str, skill, leg2: dict) -> dict:
     src = TRADES / f"{day}_账号{acct}.csv"
     norm = PAIRS / f"{day}_账号{acct}_整理.csv"
     normalize(src, day, norm)
-    df = pd.read_csv(norm, encoding="utf-8-sig", dtype=str)
-    products = {prod(c) for c in df["合约"]}
-    use = {p: leg2[p] for p in products if p in leg2}
-    cross = cross_leg2(df, use)
-    use |= cross
-    allow_cross = bool(cross) or any(prod(v) != p for p, v in use.items())  # --leg2 手动指定跨品种（如 nr=ru2701）也要打开
-    res = skill.analyze(str(norm), "utf-8-sig", {}, 0, allow_cross, use, False)
+    res = pair_norm(norm, skill, leg2)
     (PAIRS / f"{day}_账号{acct}_配对.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     (PAIRS / f"{day}_账号{acct}_配对.md").write_text(skill.render_markdown(res), encoding="utf-8")
     return res
@@ -595,8 +725,8 @@ def main():
         print(f"账号{acct}：配对 {len(res['交易明细'])} 笔、没平 {len(res['未平仓组合'])} 笔、没配上 {len(res['异常'])} 条")
     print(f"网页：{f}")
     try:  # 11-10：顺带更新真钱按色块对账（色块对账.py → 成交/复盘网页/色块对账.html），出错只打印，不影响上面的复盘
-        import 色块对账
-        print(f"色块对账：{色块对账.run()}")
+        subprocess.run([sys.executable, str(HERE / "色块对账.py")], check=True, timeout=300,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except Exception as e:  # noqa: BLE001
         print(f"色块对账没更新（不影响成交复盘）：{e!r}")
 

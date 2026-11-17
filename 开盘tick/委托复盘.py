@@ -3,8 +3,9 @@
 11-05 晚定的（测试/2026-11-05_优化四项/小结.md 第一节）：赚不赚钱几乎全看开盘那一下拿到多少正滑，挂近挂远要看真实进单率，
 模型量不准，只能拿委托单攒。每天跑一次，结果攒在 成交/委托记录/ 里（只留本机）。
 
-文件（他发来后放进 成交/委托记录/，文件名照这个写；谁 = 老陆、同事、账号A、账号B）：
+文件（他发来后放进 成交/委托记录/，文件名照这个写；谁 = 同事、账号A、账号B，或益达那三个）：
   日期_谁_所有委托单.csv   日期_谁_成交记录.csv
+  益达的三个（11-13 起）各放自己的子文件夹：委托记录/老陆旧版/、委托记录/超十跳版/、委托记录/益达原版/，见下面 YIDA。
   日期 = 交易日（夜盘算下一个交易日，跟快期导出一样）；账号A、B 没有成交记录时用 成交/原始记录/日期_账号A.csv。
 跑法（在 开盘tick 里）：python 委托复盘.py 2026-11-05        → 成交/委托记录/复盘/2026-11-05.md
                        python 委托复盘.py --all               把 委托记录/ 里所有日期重算一遍
@@ -46,7 +47,14 @@ ROOT = HERE.parent / "成交" / "委托记录"
 RAW = HERE.parent / "成交" / "原始记录"
 OUT_DIR = ROOT / "复盘"
 ORDER_CSV, PAIR_CSV = ROOT / "开盘委托.csv", ROOT / "开盘组合.csv"
-WHO = ("老陆", "同事", "账号A", "账号B")
+# 11-13 起益达那边分三个子文件夹（文件夹名就是「谁」，文件名照样写 日期_谁_所有委托单.csv）：
+#   老陆旧版 = 老陆的号 11-06 ~ 11-13（原来叫「老陆」）；超十跳版 = 老陆同一个号改成超 10 跳挂价以后；益达原版 = 益达新开、程序不改的号（对照）。
+YIDA = ("老陆旧版", "超十跳版", "益达原版")
+WHO = YIDA + ("同事", "账号A", "账号B")
+
+
+def who_dir(who: str) -> Path:
+    return ROOT / who if who in YIDA else ROOT
 NEAR, HALF, HALF_BY, MIX = 0.2, 0.5, {"ag": 1 / 3, "sn": 1 / 3, "ni": 1 / 3}, 0.9  # 同 竞价判断.py 的 NEAR、HALF、HALF_BY、MIX
 OPEN_SECS, PAIR_SECS = 2, 5  # 开盘 0–2 秒报的单算「开盘单」；开盘 5 秒内的成交算进开仓价差
 SYMBOL = {"真": "✅", "半真": "▲", "假": "❌", "没针": "○", "不判断": "？"}
@@ -367,8 +375,8 @@ def one_opening(day: str, sess: str, folder: Path, who: str, orders: list[dict],
 def files_of(day: str) -> dict:
     out = {}
     for who in WHO:
-        o = ROOT / f"{day}_{who}_所有委托单.csv"
-        f = ROOT / f"{day}_{who}_成交记录.csv"
+        o = who_dir(who) / f"{day}_{who}_所有委托单.csv"
+        f = who_dir(who) / f"{day}_{who}_成交记录.csv"
         if not f.exists() and who.startswith("账号") and (RAW / f"{day}_{who}.csv").exists():
             f = RAW / f"{day}_{who}.csv"
         if o.exists() or f.exists():
@@ -502,7 +510,7 @@ def main():
     ap.add_argument("day", nargs="?", help="交易日 2026-11-05")
     ap.add_argument("--all", action="store_true", help="委托记录/ 里所有日期重算")
     a = ap.parse_args()
-    days = sorted({f.name[:10] for f in ROOT.glob("????-??-??_*.csv")}) if a.all else [a.day]
+    days = sorted({f.name[:10] for g in ("????-??-??_*.csv", "*/????-??-??_*.csv") for f in ROOT.glob(g)}) if a.all else [a.day]
     if not days or days == [None]:
         ap.error("给一个日期，或 --all")
     for day in days:

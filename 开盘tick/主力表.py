@@ -175,7 +175,13 @@ def prev_day(when) -> str | None:
 
 def ranked(code: str, when) -> list[tuple[str, float, float]]:
     ds = prev_day(when)
-    q = _day(ds).get(code.lower(), {}) if ds else {}
+    # 成交量用参考行情日；交割月资格用开盘所属交易日，跨月夜盘不能混用。
+    d = when.date() if hasattr(when, "date") else when
+    if getattr(when, "hour", 0) >= 16:
+        d += dt.timedelta(days=1)
+        while d.weekday() >= 5 or f"{d:%Y%m%d}" in (_holidays(d.year) or ()):
+            d += dt.timedelta(days=1)
+    q = {m: v for m, v in _raw(ds).get(code.lower(), {}).items() if m > f"{d:%y%m}"} if ds else {}
     return sorted(((m, v, oi) for m, (v, oi) in q.items() if v > 0), key=lambda r: (-r[1], -r[2], r[0]))
 
 
@@ -188,9 +194,11 @@ OLD_OI = os.environ.get("ZHULI_BY") == "oi"  # 对照用：ZHULI_BY=oi 时退回
 MISSES: list = []  # 成交量主力不在候选合约里、退回持仓最大的 (品种, 开盘, 成交量主力)
 
 
-def pick(code: str, when, syms, fallback):
+def pick(code: str, when, syms, fallback, *, method="volume"):
     """候选合约（如 L2 的 'fu2701'、天勤的 'SHFE.fu2701'）里挑成交量主力；找不到（没数据 / 那个合约没 tick）退回 max(syms, key=fallback) 并记进 MISSES。"""
-    if OLD_OI:
+    if method not in ("volume", "oi"):
+        raise ValueError(f"未知主力口径：{method}")
+    if method == "oi":
         return max(syms, key=fallback)
     m = main_month(code, when)
     hit = [s for s in syms if str(s)[-4:] == m]
@@ -200,13 +208,24 @@ def pick(code: str, when, syms, fallback):
     return max(syms, key=fallback)
 
 
-def pick_after(code: str, when, syms, fallback=None):
+def pick_after(code: str, when, syms, fallback=None, *, method="volume"):
     """候选合约里成交量最大的那个（用来挑「主力后面成交量最大」的次主力）；都没成交量数据时返回 None。"""
-    if OLD_OI and fallback:
+    if method not in ("volume", "oi"):
+        raise ValueError(f"未知主力口径：{method}")
+    if method == "oi" and fallback:
         return max(syms, key=fallback)
     vol = {m: v for m, v, _ in ranked(code, when)}
     have = [s for s in syms if str(s)[-4:] in vol]
     return max(have, key=lambda s: vol[str(s)[-4:]]) if have else None
+
+
+def pick_legacy(code, when, syms, fallback):
+    """旧 A/B 回放专用；只有显式调用此接口才读取 ZHULI_BY。"""
+    return pick(code, when, syms, fallback, method="oi" if OLD_OI else "volume")
+
+
+def pick_after_legacy(code, when, syms, fallback=None):
+    return pick_after(code, when, syms, fallback, method="oi" if OLD_OI else "volume")
 
 
 if __name__ == "__main__":
