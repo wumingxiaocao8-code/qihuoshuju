@@ -31,11 +31,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-import 成交复盘 as cf  # noqa: E402  顺带加载 venv 里的 pandas；配对、账本、乘数都用它的
+import 成交账本 as cf  # noqa: E402  顺带加载 venv 里的 pandas；配对、账本、乘数都用纯模块 成交账本
 import pandas as pd  # noqa: E402
 
 from 报表格式 import Raw, esc, fmt, num, page, table  # noqa: E402  网页样式跟成交复盘一样
 from 开盘基础 import SYMBOL, combo_product as product_of_combo  # noqa: E402
+from 成交账本 import ORDERS, YIDA, sync_laolu  # noqa: E402
 
 PAIRS, PAGES = cf.PAIRS, cf.PAGES
 REC_FILE = cf.REC_FILE  # 开盘tick/复盘数据/开盘复盘.csv
@@ -47,43 +48,12 @@ LEVELS = ["重", "打", "小", "关", "无色块", "没对上"]
 LEVEL_NOTE = {"重": "重（上手数）", "打": "打（照平时打）", "小": "小（小手数）", "关": "关（不打）",
               "无色块": "无色块（○ 没针 / ？ 不判断，浮层不贴色块）", "没对上": "没对上（开盘复盘.csv 里没有这一格）"}
 EPS = 1e-9
-ORDERS = cf.TRADE_ROOT / "委托记录"  # 委托复盘（order-review）存的 日期_谁_成交记录.csv
-# 益达的号（11-13 起分三个，各在 委托记录/ 下自己的子文件夹，文件名 日期_号_成交记录.csv）：
-#   老陆旧版 = 老陆的号 11-06 ~ 11-13（原来叫「老陆」）；超十跳版 = 同一个号改成超 10 跳挂价以后；益达原版 = 益达新开、程序不改的号（对照）。
-#   老陆旧版 → 超十跳版 是同一个号，跨这一天拿着的仓在超十跳版里算「期初仓位」（不知道开在多少）。
-YIDA = ("老陆旧版", "超十跳版", "益达原版")
 # 按柜台合计（11-11 他定的）：账号 A、B 都是盛立、合起来算；益达三个号各算各的（要互相对比）。别的号单列。
 GROUPS = {"A": "盛立（账号A+B）", "B": "盛立（账号A+B）", **{w: f"益达（{w}）" for w in YIDA}}
 
 
 def group_of(acct: str) -> str:
     return GROUPS.get(acct, f"账号{acct}")
-
-
-# ---------- 老陆的成交（11-11 加） ----------
-
-def sync_laolu(again: tuple = ()) -> list[str]:
-    """委托记录/号/日期_号_成交记录.csv（号 = YIDA 里的三个）→ 配对明细/日期_账号号_*（整理.csv、配对.json、配对.md），只配新的或改过的；
-    again 里写的交易日强制重配（在 python 里调 sync_laolu(("2026-11-06", "2026-11-11"))）。
-    配法同 成交复盘.pair（腿2 按合约.txt，au 补 au2612）：跨品种四组、倒着挂的都由 成交复盘.assign_legs 自己认
-    （11-12 改：原来这里是「腿2 先成交就把成交编号重排」，小草说腿2 不可能先成交，那其实是倒着挂或跨品种）。返回这次配了哪几天。"""
-    done = []
-    skill, leg2 = None, None
-    for src in sorted(f for w in YIDA for f in (ORDERS / w).glob(f"????-??-??_{w}_成交记录.csv")):
-        day, w = src.name[:10], src.parent.name
-        js = PAIRS / f"{day}_账号{w}_配对.json"
-        if day not in again and js.exists() and js.stat().st_mtime >= src.stat().st_mtime:
-            continue
-        if skill is None:
-            skill, leg2 = cf.load_skill(), cf.leg2_map()
-            leg2.setdefault("au", "au2612")
-        norm = PAIRS / f"{day}_账号{w}_整理.csv"
-        cf.normalize(src, day, norm)
-        res = cf.pair_norm(norm, skill, leg2)
-        js.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
-        (PAIRS / f"{day}_账号{w}_配对.md").write_text(skill.render_markdown(res), encoding="utf-8")
-        done.append(f"{w} {day}")
-    return done
 
 
 def unpaired_open(acct: str, days: list[str]) -> list[str]:

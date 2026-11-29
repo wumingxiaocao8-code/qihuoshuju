@@ -34,6 +34,7 @@ Windows 把它整个放大（这台电脑 150%），贴的时候自动乘上这�
 import argparse
 from 运行配置 import POLICY
 from 看板配置 import HERE, BOARD_FILE, REF_DIR, DEFAULTS, LOTS, LIFE, product_of as product, read_board, pair_key, label_name, board_pairs
+from 博易云窗口 import MONITORINFO, client_rect, dpi_aware, dpi_ratio, exe_name, find_pobo, monitor_of
 import ctypes
 import ctypes.wintypes as wt
 import json
@@ -573,78 +574,7 @@ def items_of(data: dict) -> tuple[dict, dict | None]:
     return items, {"文字": data.get("提示", ""), "红": bool(data.get("红"))}
 
 
-# ---------- 找博易云、比对格子 ----------
-
-def dpi_aware() -> None:
-    """本进程按屏幕真实像素算位置（不这样的话 Windows 会按缩放 150% 把坐标换算一遍，贴的位置全是错的）。"""
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
-    except (AttributeError, OSError):
-        user32.SetProcessDPIAware()
-
-
-def dpi_ratio(h) -> float:
-    """博易云的 1 个像素在屏幕上是几个像素：屏幕的 DPI ÷ 博易云窗口的 DPI（这台电脑 144 ÷ 96 = 1.5）。"""
-    try:
-        x, y = wt.UINT(), wt.UINT()
-        ctypes.windll.shcore.GetDpiForMonitor(user32.MonitorFromWindow(h, 2), 0, ctypes.byref(x), ctypes.byref(y))
-        return x.value / max(1, user32.GetDpiForWindow(h))
-    except (AttributeError, OSError):
-        return 1.0
-
-
-def exe_name(pid: int) -> str:
-    h = kernel32.OpenProcess(0x1000, False, pid)  # 只查询有限信息
-    if not h:
-        return ""
-    try:
-        buf, n = ctypes.create_unicode_buffer(520), wt.DWORD(520)
-        return buf.value if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)) else ""
-    finally:
-        kernel32.CloseHandle(h)
-
-
-def client_rect(h) -> tuple | None:
-    """窗口里面（不含边框、标题栏）的屏幕坐标。"""
-    r = wt.RECT()
-    if not user32.GetClientRect(h, ctypes.byref(r)):
-        return None
-    p = wt.POINT(0, 0)
-    user32.ClientToScreen(h, ctypes.byref(p))
-    return p.x, p.y, p.x + r.right, p.y + r.bottom
-
-
-def find_pobo(only: str = "") -> tuple | None:
-    """博易云的主窗口：pobo.exe 里可见、没最小化、最大的那个。返回 (hwnd, 窗口里面的屏幕坐标)；没开或最小化了返回 None。
-    only = 看板.txt 的「只认路径」：装了几家期货公司的博易云时，只认 pobo.exe 完整路径里含这几个字的。"""
-    found, names = [], {}
-
-    @WNDENUMPROC
-    def cb(h, _):
-        if not user32.IsWindowVisible(h) or user32.IsIconic(h):
-            return True
-        pid = wt.DWORD()
-        user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
-        if pid.value not in names:
-            names[pid.value] = exe_name(pid.value).lower()
-        if os.path.basename(names[pid.value]) == "pobo.exe" and str(only).lower() in names[pid.value]:
-            r = client_rect(h)
-            if r and (r[2] - r[0]) * (r[3] - r[1]) > 400 * 300:
-                found.append((h, r))
-        return True
-
-    user32.EnumWindows(cb, 0)
-    return max(found, key=lambda x: (x[1][2] - x[1][0]) * (x[1][3] - x[1][1])) if found else None
-
-
-def monitor_of(h) -> tuple:
-    """h 所在的那块屏幕（没有 h 就是主屏幕）的 (左, 上, 右, 下)。"""
-    mi = MONITORINFO()
-    mi.cbSize = ctypes.sizeof(MONITORINFO)
-    user32.GetMonitorInfoW(user32.MonitorFromWindow(h, 1), ctypes.byref(mi))  # 1 = 找不到就用主屏幕
-    r = mi.rcMonitor
-    return r.left, r.top, r.right, r.bottom
-
+# ---------- 找博易云、比对格子（窗口与 DPI 定位已抽入 博易云窗口.py，上文已导入兼容旧调用） ----------
 
 def visible_cells(hwnd, rect, board: dict) -> set:
     """标签那个位置露出来的是博易云的格子（没被别的窗口挡住）。浮层本身点不到，WindowFromPoint 会穿过它。"""

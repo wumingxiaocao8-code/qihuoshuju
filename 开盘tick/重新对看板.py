@@ -12,7 +12,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import 竞价浮层 as fl  # noqa: E402  看板.txt 的「只认路径」、查窗口属于哪个程序
+from 看板配置 import read_board  # noqa: E402  看板.txt 的「只认路径」
+from 博易云窗口 import exe_name, find_pobo  # noqa: E402  查博易云窗口与进程路径
 
 TITLE = "重新对看板"
 SW_RESTORE, VK_MENU, KEYUP, GW_OWNER = 9, 0x12, 2, 4
@@ -42,7 +43,7 @@ def iconic_windows(only: str = "") -> list:
         pid = wt.DWORD()
         u32.GetWindowThreadProcessId(h, ctypes.byref(pid))
         if pid.value not in names:
-            names[pid.value] = fl.exe_name(pid.value).lower()
+            names[pid.value] = exe_name(pid.value).lower()
         if os.path.basename(names[pid.value]) == "pobo.exe" and str(only).lower() in names[pid.value]:
             found.append(h)
         return True
@@ -54,11 +55,11 @@ def iconic_windows(only: str = "") -> list:
 def bring_forward() -> bool:
     """把博易云调到最前面。返回有没有找到博易云。
     只对最小化着的窗口用「还原」：对最大化的窗口用它会变成小窗口，窗口大小一变所有格子都不贴（11-10 试出来的）。"""
-    only = fl.read_board()["参数"].get("只认路径", "")
+    only = read_board()["参数"].get("只认路径", "")
     for h in iconic_windows(only):
         u32.ShowWindow(h, SW_RESTORE)
     time.sleep(0.5)
-    pobo = fl.find_pobo(only)  # 跟 --test 用同一个办法找主窗口
+    pobo = find_pobo(only)  # 跟 --test 用同一个办法找主窗口
     if pobo is None:
         return False
     h = pobo[0]

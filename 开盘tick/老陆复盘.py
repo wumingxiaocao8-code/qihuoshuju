@@ -23,8 +23,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-import 成交复盘 as cf  # noqa: E402  配对、账本、分钟线、网页样式都用它的
-import 色块对账 as sk  # noqa: E402  益达号的成交配对（sync_laolu）用它的
+import 成交账本 as cf  # noqa: E402  配对、账本、分钟线、益达同步均用纯模块 成交账本
 import pandas as pd  # noqa: E402
 
 from 报表格式 import Raw, esc, fmt, num, page, table  # noqa: E402
@@ -117,7 +116,7 @@ def order_sections(day: str) -> str:
 # ---------- 成交那部分（照 成交复盘.py） ----------
 
 def trade_sections(day: str) -> str:
-    sk.sync_laolu()
+    cf.sync_laolu()
     have = [w for w in ACCTS if (cf.PAIRS / f"{day}_账号{w}_配对.json").exists()]
     if not have:
         return "<p>这天没有两个号的成交记录。</p>"
