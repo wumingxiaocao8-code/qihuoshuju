@@ -67,7 +67,7 @@ from 报表格式 import write_rows  # noqa: E402
 from 看板配置 import LIST_FILE, read_list  # noqa: E402
 import 天勤行情 as tick  # noqa: E402  天勤连接、1 分钟线取昨收（顺带加载日记库环境里的包）
 import 开盘复盘 as rv  # noqa: E402  分档、系数、过去的针
-import 外盘涨跌 as wp  # noqa: E402  外盘数据源
+import 外盘数据 as wp  # noqa: E402  外盘数据源与东财新闻搜索
 
 import pandas as pd  # noqa: E402
 
@@ -209,15 +209,9 @@ def round_tick(x: float, t) -> float:
 # ---------- 背景：新闻、仓储、长期事件（照抄，不参与计算） ----------
 
 def fetch_news(products: list, since: datetime, now: datetime) -> dict:
-    """东方财富资讯搜索（用期货速览 futures_brief.py 里的搜索函数）：每个品种几个搜索词，标题筛一遍、去重，按时间倒序。
+    """东方财富资讯搜索（用 外盘数据.search_eastmoney）：每个品种几个搜索词，标题筛一遍、去重，按时间倒序。
     返回 {品种: [新闻]}；出错的写进「_错误」。"""
     out, cache, errs = {}, {}, []
-    try:
-        if str(ROOT) not in sys.path:
-            sys.path.append(str(ROOT))
-        import futures_brief as fb
-    except Exception as e:
-        return {"_错误": [f"futures_brief.py 导入失败：{type(e).__name__} {e}"]}
     for p in products:
         if p not in NEWS:
             continue
@@ -228,7 +222,7 @@ def fetch_news(products: list, since: datetime, now: datetime) -> dict:
                 cache[kw] = []
                 try:
                     for page in (1, 2):  # 一页 50 条；常见词一页只够几个小时，不够就翻第二页
-                        r = fb.search_eastmoney(kw, page_size=50, page=page)
+                        r = wp.search_eastmoney(kw, page_size=50, page=page)
                         cache[kw] += r
                         if not r or r[-1]["time"][:16] < f"{since:%Y-%m-%d %H:%M}":
                             break

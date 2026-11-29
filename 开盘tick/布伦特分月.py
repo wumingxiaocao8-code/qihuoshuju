@@ -24,9 +24,10 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import 外盘涨跌 as wp  # 只用 get_json、minute_bars（东方财富连不上会轮着试 https / http / curl）
-
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import 外盘数据 as wp  # noqa: E402  只用 get_json、minute_bars（东方财富连不上会轮着试 https / http / curl）
 OUT = HERE / "数据" / "布伦特分月"
 LOG = OUT / "取数日志.txt"
 HEAD = ["时间", "开", "收", "高", "低", "成交量"]

@@ -49,7 +49,7 @@ if VENV_SITE.exists():
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
-import 外盘涨跌 as wp  # noqa: E402
+import 外盘数据 as wp  # noqa: E402
 
 COEF_FILE = REVIEW / "系数历史.csv"
 BASE_FILE = REVIEW / "针_日线基线.csv"
