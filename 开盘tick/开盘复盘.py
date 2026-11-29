@@ -111,11 +111,18 @@ MULT = {"au": 1000, "ag": 15, "cu": 5, "bc": 5, "al": 5, "zn": 5, "pb": 5, "ni":
 # sc 128/128（sc2612、2701、2702 一样，固定 20 元 + 0.06）；fu 191/187，只用主力 fu2701（fu2702 费率低，开仓约 0.46 元，按主力算偏贵）；
 # bu 211/213（bu2612、2701、2702，按成交额收，2.23–2.68 元随价格变）；nr 30/77（按成交额收，3.12–3.42 元）；al 83/81（固定约 3.02 元）；
 # nr-ru 是跨品种，填两腿的平均（nr2612 开 3.34 / 平今 0.02、20/53 笔；ru2701 开 3.03 / 平今 0.03、67/79 笔），一组 = 两腿各开平一次，和公式对得上。
-# 还没填：ag（费率随月份差 5 倍：ag2612 约 9.8 元、ag2702 约 1.9 元，主力 ag2702 只有 2 笔）；zn pb sn ni 没有成交记录。
+# 11-28 补 ag zn pb sn ni（测试/2026-11-28_手续费补齐/）：交易所标准查的是 quantcont.com/shouxufei、iweiai.com（11-27 更新，两页一致，
+# 不含期货公司加收）：zn 开 3 / 平今 0 元，ni、sn 开 3 / 平今 3 元，pb 万 0.4 / 平今 0，ag2702 万 0.1（三项一样）。他的成交记录
+# （10-22 ~ 11-27 全部，去掉记 0 的）对得上，期货公司只加约 0.02–0.03 元：ag2702 开 1.48 / 平今 1.48（20/15 笔）、pb 开 3.18 / 平今 0.02（9/8 笔）、
+# sn 3.03 / 3.03（各 2 笔）。zn ni 没有成交记录，按交易所 + 0.02~0.03 填。
+# ag 费率随月份差很大：ag2612 开 8.83 / 平今 9.37 元（ag2701 约 9.5），主力 ag2702 只有 1.48。看板主要格子是 ag2612、ag2701 对 ag2702，
+# 所以 ag 填两腿平均（(8.83+1.48)/2、(9.37+1.48)/2），一组 21.2 元和真实两腿相加对得上；ag2704-ag2702 两腿都便宜（约 1.6），这格会算贵。
 FEE_OPEN = {"cu": 27, "ao": 5.14, "br": 1.63, "sp": 0.95, "rb": 3.06, "hc": 3.22, "ru": 3.03, "ss": 2.02,
-            "sc": 20.06, "fu": 2.31, "bu": 2.45, "nr": 3.23, "al": 3.02, "nr-ru": 3.19}
+            "sc": 20.06, "fu": 2.31, "bu": 2.45, "nr": 3.23, "al": 3.02, "nr-ru": 3.19,
+            "ag": 5.16, "zn": 3.02, "pb": 3.18, "sn": 3.03, "ni": 3.03}
 FEE_CLOSE = {"cu": 54, "ao": 5.14, "br": 1.63, "sp": 0.02, "rb": 3.06, "hc": 3.22, "ru": 0.03, "ss": 0.02,
-             "sc": 0.06, "fu": 0.02, "bu": 0.02, "nr": 0.02, "al": 3.02, "nr-ru": 0.025}
+             "sc": 0.06, "fu": 0.02, "bu": 0.02, "nr": 0.02, "al": 3.02, "nr-ru": 0.025,
+             "ag": 5.43, "zn": 0.02, "pb": 0.02, "sn": 3.03, "ni": 3.03}
 COEF_COLS = ["品种", "开盘时间", "场次", "主力", "昨收", "开盘价", "国内跳空%", "外盘涨跌%", "外盘时段", "来源"]
 
 
@@ -1082,6 +1089,60 @@ def rule_signals(rec: pd.DataFrame) -> str:
     return out
 
 
+WALK_BASE_FROM = "2025-10"  # 规则八的两年对照：取两年回放最近一年（2025-10 ~ 2026-09）
+WALK_RECENT = 10  # 规则八「最近」= 最近 10 次实盘开盘
+
+
+def walk_ratio(d: pd.DataFrame) -> pd.DataFrame:
+    """11-21 加：首笔顺着针走到「立刻能成交那边」偏移的几成（r），只留立刻能成交偏出门槛 1 倍以上的。
+    d 要有 品种、昨收价差、针、针偏几档、首笔偏几档、立刻能卖、立刻能买。"""
+    d = d.copy()
+    for c in ("昨收价差", "针", "针偏几档", "首笔偏几档", "立刻能卖", "立刻能买"):
+        d[c] = pd.to_numeric(d[c], errors="coerce")
+    d["门槛"] = d["品种"].map(NEEDLE_GATE)
+    d = d[d["门槛"].notna() & (d["针偏几档"].abs() >= d["门槛"])]
+    t = ((d["针"] - d["昨收价差"]) / d["针偏几档"]).abs()
+    s = np.sign(d["针偏几档"])
+    k = np.where(s > 0, d["立刻能卖"], d["立刻能买"])
+    d["立刻偏"] = (k - d["昨收价差"]) / t * s
+    d["r"] = d["首笔偏几档"] * s / d["立刻偏"]
+    return d[(d["立刻偏"] >= d["门槛"]) & d["r"].notna() & np.isfinite(d["r"])]
+
+
+def rule_walk(rec: pd.DataFrame) -> str:
+    """规则八（11-21 加）：首笔走了立刻能成交偏移的几成，各品种实盘 vs 两年回放最近一年；首笔半挂在几成、最近够不够得着。
+    研究见 测试/2026-11-21_首笔预测/小结.md：实盘首笔比两年更靠近昨收，30 秒后价差停的位置没变，是开盘第一下回得更快。"""
+    import 竞价判断 as jd
+    base = []
+    for f in sorted(REVIEW.glob("两年回放_*.csv")):
+        x = read_csv(f)
+        if x is not None and len(x):
+            base.append(x[x["开盘"] >= WALK_BASE_FROM])
+    if not base:
+        return "<p>没找到两年回放文件。</p>"
+    h = walk_ratio(pd.concat(base, ignore_index=True))
+    s = rec[rec["判断来源"].eq("实盘")]
+    s = s[~s.apply(in_delivery, axis=1)] if len(s) else s
+    live = walk_ratio(s)
+    if not len(live):
+        return "<p>实盘还没有立刻能成交偏出门槛 1 倍以上的针。</p>"
+    opens = sorted(live["开盘"].unique())
+    recent = live[live["开盘"].isin(opens[-WALK_RECENT:])]
+    rows = []
+    for p in [None] + sorted(live["品种"].unique(), key=lambda x: -int((live["品种"] == x).sum())):
+        a, b, c = (x if p is None else x[x["品种"] == p] for x in (h, live, recent))
+        pos = 0.9 * jd.half_of(p) if p else None
+        reach = f"{(c['r'] >= pos - 1e-9).mean() * 100:.0f}%（{len(c)} 根）" if p and len(c) else ""
+        diff = c["r"].median() - a["r"].median() if len(a) and len(c) else np.nan
+        rows.append(["全部" if p is None else p, f"{a['r'].median() * 10:.1f} 成（{len(a)}）" if len(a) else "—",
+                     f"{b['r'].median() * 10:.1f} 成（{len(b)}）", f"{c['r'].median() * 10:.1f} 成（{len(c)}）" if len(c) else "—",
+                     colored(diff * 10, 1) if diff == diff else "", f"{pos * 10:.1f} 成" if pos else "", reach, small(b["开盘"].nunique())])
+    week = live.assign(周=pd.to_datetime(live["开盘"]).dt.to_period("W").dt.start_time.dt.strftime("%m-%d")).groupby("周")["r"]
+    trend = "；".join(f"{w} 起 {m * 10:.1f} 成（{n}）" for w, m, n in zip(week.median().index, week.median(), week.size()))
+    return (table(["品种", "两年最近一年", "实盘全部", f"最近 {WALK_RECENT} 次开盘", "最近 − 两年", "首笔半挂在", "最近够得着首笔半", "样本"], rows)
+            + f"<p class='note'>按周（实盘全部品种）：{trend}。</p>")
+
+
 def rule_money(rec: pd.DataFrame) -> str:
     """规则六：照浮层标签做赚不赚钱。判 ✅▲ 的按品种、符号、重 / 不重、实盘 / 回放累计；判 ❌ 但实际开到的另列「错过的」。"""
     s = rec[rec["59分判断"].isin(["真", "半真"])].copy()
@@ -1315,6 +1376,13 @@ def write_page(rec: pd.DataFrame) -> Path | None:
                 f"一边不到 {SIG_MIN} 根写「样本少」，差得比抽样误差还小写「差别不明显」。只是线索。"
                 "两年回放那一列是 11-07 算的（测试/2026-11-07_信号重要度/小结.md），那以后规则又改过（换月分级、昨收 30 秒均价、主力按成交量）。</p>"
                 + rule_signals(rec) + "</div>")
+    body.append("<div class='card'><h3>规则八：首笔走了立刻能成交的几成（11-21 加）</h3>"
+                "<p class='note'>几成 = 首笔顺着针偏昨收价差的档数 ÷ 竞价后立刻能成交那边（针往上看立刻能卖、往下看立刻能买）偏昨收的档数；"
+                "只看实盘、立刻能成交偏出门槛 1 倍以上、没有交割月腿的格子，取中位，括号里是根数。两年对照 = 两年回放最近一年（2025-10 ~ 2026-09）。"
+                "首笔半挂在 = 0.9 × 首笔半系数（ag、sn、ni 是三分之一）。"
+                "11-21 研究：实盘首笔比两年更靠近昨收、一周比一周近，但 30 秒后价差停的位置没变，是开盘第一下回得更快（推断是抢的人多了）；"
+                "ag、ru、br 最明显，fu、bu 没变（测试/2026-11-21_首笔预测/小结.md）。「最近」比「首笔半挂在」还低，首笔半就常常够不着了。只是跟踪，不改挂法。</p>"
+                + rule_walk(rec) + "</div>")
     body.append("<h2>涨跌幅统计</h2><p class='note'>每次开盘、每个品种算一次。外盘涨跌 = 国内收盘 → 开盘前 7 分钟；"
                 "主力跳空 = 主力（腿2）竞价价对昨收；国内跟了几成 = 主力跳空 ÷ 外盘涨跌的中位数（外盘不到 0.3% 的不算）。"
                 "右边的两年回测是 2024-05 起的夜盘开盘（日线开盘价，外盘算到 21:00），只当对照。</p>" + move_stats(rec))
