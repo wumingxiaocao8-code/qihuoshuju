@@ -125,11 +125,10 @@ CLOCK_WARN = 3  # 电脑时钟差 3 秒以上，提示里说一声
 num = rv.num
 when = tick.when
 before_of = tick.before_of
+before_from_ticks = tick.before_from_ticks
 prefetch_ticks = tick.prefetch_ticks
-
-
-def before_from_ticks(api, s: str, o: datetime) -> dict | None:
-    return tick.before_from_ticks(api, s, o, auction=AUCTION)
+close_avg = tick.close_avg
+close_of = tick.close_of
 
 
 def snap_from_quote(q, before: dict, o: datetime, carry: bool = False) -> dict:
@@ -148,14 +147,6 @@ def snap_from_quote(q, before: dict, o: datetime, carry: bool = False) -> dict:
             "买一量": num(q.bid_volume1), "卖一量": num(q.ask_volume1),
             **{f"{w}{k}{x}": num(getattr(q, f"{a}_{y}{k}", None)) for k, _ in LEVELS
                for w, a in (("买", "bid"), ("卖", "ask")) for x, y in (("价", "price"), ("量", "volume"))}}
-
-
-def close_avg(api, s: str, o: datetime, n: int = None, df: pd.DataFrame = None):
-    return tick.close_avg(api, s, o, n=CLOSE_AVG if n is None else n, df=df, auction=AUCTION)
-
-
-def close_of(api, s: str, before: dict, o: datetime, df: pd.DataFrame = None, late: bool = False):
-    return tick.close_of(api, s, before, o, df=df, late=late, close_avg_sec=CLOSE_AVG)
 
 
 # ---------- 输出 ----------

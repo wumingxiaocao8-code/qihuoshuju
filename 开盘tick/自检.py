@@ -20,6 +20,7 @@
         --开盘 2026-11-10_0900（补取时指定哪次开盘）
 """
 import argparse
+import ast
 import base64
 import json
 import os
@@ -54,6 +55,48 @@ UP_MODULES = ["futures_brief", "仓储解析"]  # 在 ROOT 里 import 的
 SHARED_MODULES = ["天勤行情", "外盘数据", "竞价规则", "预估模型", "博易云窗口", "开盘基础", "开盘时段", "报表格式", "看板配置", "色块规则", "运行配置"]
 COLLEAGUE_MODULES = ["开盘预估", "竞价判断", "竞价浮层", "出界", "开盘tick", "开盘复盘", "外盘涨跌", "主力表", "成交模型", "重新对看板"] + SHARED_MODULES
 MODULES += SHARED_MODULES + ["成交配对", "成交账本", "成交复盘", "色块对账", "委托复盘", "老陆复盘", "股指复盘", "看板历史同位", "看板近5天统计", "重新对看板", "程序回放", "回放数据", "回放到期", "回放口径", "历史程序回放"]
+
+# 架构规范常量（机器检查防回退：禁止入口互引、规则常量唯一权威定义、纯模块与浮层轻量隔离、同事版闭包）
+ENTRY_MODULES = frozenset({
+    "futures_brief",
+    "开盘预估", "竞价判断", "竞价浮层", "开盘tick", "开盘复盘", "外盘涨跌",
+    "套利盘口录制", "套利盘口查询", "日内区间", "布伦特分月",
+    "成交复盘", "色块对账", "委托复盘", "老陆复盘", "股指复盘",
+    "看板历史同位", "看板近5天统计", "历史程序回放", "重新对看板", "关浮层", "自检",
+})
+PURE_MODULES_NO_GUI_IO = frozenset({
+    "报表格式", "开盘时段", "色块规则", "运行配置", "看板配置",
+    "成交模型", "成交配对", "程序回放", "竞价规则", "预估模型",
+})
+OVERLAY_CHAIN_MODULES = frozenset({
+    "看板配置", "博易云窗口", "色块规则", "运行配置", "竞价浮层", "重新对看板", "关浮层",
+})
+OVERLAY_STDLIB_ONLY = frozenset({
+    "看板配置", "博易云窗口", "色块规则", "运行配置", "重新对看板", "关浮层",
+})
+STANDALONE_MODULES = frozenset({"套利盘口查询", "关浮层", "自检"})
+SSOT_CONST_OWNERS = {
+    "NEEDLE_GATE": "开盘基础", "FEE_OPEN": "开盘基础", "FEE_CLOSE": "开盘基础",
+    "SYMBOL": "开盘基础", "INE": "开盘基础", "EXCHANGE": "开盘基础",
+    "SIM_VALID": "开盘基础", "SIM_TP": "开盘基础", "SIM_SL": "开盘基础",
+    "SIM_DELAY": "开盘基础", "SIM_TPSL": "开盘基础", "RATIO_BINS": "开盘基础",
+    "TICK": "开盘基础", "MULT": "开盘基础",
+    "LOTS": "看板配置", "LOTS_DEFAULT": "看板配置",
+    "MIX_RATIO": "竞价规则", "MIX": "竞价规则", "SLACK": "竞价规则",
+    "NEAR": "竞价规则", "HALF": "竞价规则", "HALF_BY": "竞价规则", "FAR": "竞价规则",
+    "FIT": "竞价规则", "FIT_N": "竞价规则", "FIT_MIN": "竞价规则",
+    "FIT_Q": "竞价规则", "FIT_Q_BY": "竞价规则",
+    "HEAVY": "竞价规则", "HEAVY_SHOW": "竞价规则", "FEE_SKIP": "竞价规则",
+    "RELAX": "竞价规则", "ROLL_OFF": "竞价规则", "ROLL_ALL": "竞价规则",
+    "ROLL_VOL": "竞价规则", "ROLL_SHRINK": "竞价规则", "ROLL_DAYS": "竞价规则",
+    "SMALL": "竞价规则", "LEG2_ALWAYS": "竞价规则", "LEG2_STRONG": "竞价规则",
+    "DELIVERY_SKIP": "竞价规则", "BOOK_SHOW": "竞价规则", "THIN_STEP": "竞价规则",
+    "BINS": "预估模型",
+}
+SSOT_DEF_OWNERS = {
+    "Policy": "色块规则", "decide": "色块规则",
+    "close_avg": "天勤行情", "main_month": "主力表",
+}
 IMPORT_TIMEOUT = 90  # 一个模块 import 超过 90 秒算失败（正常 1–3 秒）
 WORKERS = 4  # 同时试几个（开盘前别把电脑占满）
 FETCH_TIMEOUT = 900  # 补取时 开盘tick.py 最多跑 15 分钟（连天勤失败它自己会每分钟重试，最多 5 次）
@@ -133,23 +176,128 @@ def check(folder: Path, modules: list[str], up: list[str]) -> list[tuple]:
         return list(ex.map(required, jobs))
 
 
-def run_check(folder: Path, modules: list[str], up: list[str], log_file: Path, notify_on: bool, who: str) -> int:
+def _assigned_names(target) -> list[str]:
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        out = []
+        for elt in target.elts:
+            out.extend(_assigned_names(elt))
+        return out
+    return []
+
+
+def check_architecture(folder: Path, profile: str = "作者") -> list[str]:
+    """静态检查项目架构规范（不依赖第三方库，约 20 毫秒）：
+    1. 禁止任何脚本或模块把入口脚本（ENTRY_MODULES）当库 import（含函数内懒 import）；
+    2. 核心业务规则常量与关键函数只能在唯一权威模块定义（原入口只允许重导出别名）；
+    3. 纯计算模块不得引入 tqsdk/ctypes/PIL，浮层链路不得引入 pandas/scipy/tqsdk，单文件工具零内部耦合；
+    4. 同事版模块集合必须满足本地依赖闭包（不得引用未同步的作者私有模块）。"""
+    mods = list(MODULES if profile == "作者" else COLLEAGUE_MODULES)
+    files: list[Path] = []
+    for m in mods:
+        p = folder / f"{m}.py"
+        if p.is_file():
+            files.append(p)
+    if (folder / "关浮层.pyw").is_file():
+        files.append(folder / "关浮层.pyw")
+    if profile == "作者":
+        for m in UP_MODULES:
+            p = folder.parent / f"{m}.py"
+            if p.is_file():
+                files.append(p)
+
+    known_local = set(MODULES) | set(UP_MODULES) | {"关浮层"}
+    colleague_allowed = set(COLLEAGUE_MODULES) | {"关浮层"}
+    errors: list[str] = []
+
+    for f in files:
+        stem = f.stem
+        try:
+            tree = ast.parse(f.read_text(encoding="utf-8-sig"), filename=str(f))
+        except SyntaxError as e:
+            errors.append(f"{f.name} 语法错误：{e}")
+            continue
+
+        imported_roots: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    imported_roots.add(alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported_roots.add(node.module.split(".")[0])
+
+        for dep in sorted(imported_roots):
+            if dep != stem and dep in ENTRY_MODULES:
+                errors.append(f"{f.name} 违规 import 入口脚本 {dep}（入口脚本之间及模块到入口禁止互引，共用逻辑应放入纯模块）")
+            if stem in STANDALONE_MODULES and dep != stem and dep in known_local:
+                errors.append(f"{f.name} 必须保持零项目内部模块依赖，不能 import {dep}")
+            if stem in colleague_allowed and dep in known_local and dep not in colleague_allowed:
+                errors.append(f"同事版模块 {f.name} 依赖了未纳入同事版的模块 {dep}")
+
+        if stem in PURE_MODULES_NO_GUI_IO:
+            bad_io = sorted(imported_roots & {"tqsdk", "ctypes", "PIL"})
+            if bad_io:
+                errors.append(f"纯模块 {f.name} 违规引入外部行情/界面库：{', '.join(bad_io)}")
+        if stem in OVERLAY_CHAIN_MODULES:
+            bad_heavy = sorted(imported_roots & {"pandas", "scipy", "tqsdk"})
+            if bad_heavy:
+                errors.append(f"浮层链路 {f.name} 违规引入重依赖 {', '.join(bad_heavy)}（会拖慢 59 分浮层启动）")
+        if stem in OVERLAY_STDLIB_ONLY:
+            bad_extra = sorted(imported_roots & {"numpy", "PIL"})
+            if bad_extra:
+                errors.append(f"轻量模块 {f.name} 应只用标准库，不能引入 {', '.join(bad_extra)}")
+
+        if f.parent != folder:
+            continue
+        for node in tree.body:
+            if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                val = node.value
+                if val is None or isinstance(val, (ast.Attribute, ast.Name)):
+                    continue
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                names = [n for t in targets for n in _assigned_names(t)]
+                for name in names:
+                    owner = SSOT_CONST_OWNERS.get(name)
+                    if not owner or stem == owner:
+                        continue
+                    if stem == "股指复盘" and name in ("MULT", "TICK"):
+                        continue
+                    if stem == "回放到期" and name == "TICK":
+                        continue
+                    errors.append(f"{f.name} 重复定义了规则常量 {name}（唯一权威来源应为 {owner}.py）")
+            elif isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                owner = SSOT_DEF_OWNERS.get(node.name)
+                if owner and stem != owner:
+                    errors.append(f"{f.name} 重复定义了 {node.name}（唯一权威来源应为 {owner}.py）")
+
+    return errors
+
+
+def run_check(folder: Path, modules: list[str], up: list[str], log_file: Path, notify_on: bool, who: str,
+              arch_profile: str | None = None) -> int:
     t0 = time.time()
     res = check(folder, modules, up)
+    if arch_profile:
+        t_arch = time.time()
+        arch_errs = check_architecture(folder, arch_profile)
+        res.append(("架构规范", not arch_errs, "\n".join(arch_errs[:6]), time.time() - t_arch))
     bad = [r for r in res if not r[1]]
     stamp = f"{datetime.now():%Y-%m-%d %H:%M:%S}"
     src = f"（{who}）" if who else ""
     if not bad:
-        log(f"[自检 {stamp}]{src} {len(res)} 个模块都能 import（{time.time() - t0:.1f} 秒）", log_file)
+        n_mod = len(res) - (1 if arch_profile else 0)
+        extra = " + 架构规范通过" if arch_profile else ""
+        log(f"[自检 {stamp}]{src} {n_mod} 个模块都能 import{extra}（{time.time() - t0:.1f} 秒）", log_file)
         return 0
-    lines = [f"\n[自检 {stamp}]{src} ⚠ {len(bad)} 个模块 import 失败（共 {len(res)} 个，{time.time() - t0:.1f} 秒）："]
+    lines = [f"\n[自检 {stamp}]{src} ⚠ {len(bad)} 项检查失败（共 {len(res)} 项，{time.time() - t0:.1f} 秒）："]
     for m, _, err, sec in bad:
         lines.append(f"  ✗ {m}：\n" + "\n".join("      " + x for x in (err or "（没有错误输出）").splitlines()))
     lines.append("  用到这些模块的任务计划（开盘预估、竞价判断、开盘tick取数、仓储取数、套利盘口录制）可能跑不起来；改好后手动跑 python 自检.py 再查一遍")
     log("\n".join(lines), log_file)
     if notify_on:
         last = [f"{m}：{(err or '').splitlines()[-1][:80] if err else '没有错误输出'}" for m, _, err, _ in bad]
-        ok = notify(f"⚠ 开盘前自检：{len(bad)} 个脚本 import 失败", ["；".join(last[:3]), "详情看 开盘tick/运行日志.txt"], log_file)
+        ok = notify(f"⚠ 开盘前自检：{len(bad)} 项检查失败", ["；".join(last[:3]), "详情看 开盘tick/运行日志.txt"], log_file)
         if not ok:
             log("  （通知没弹出来）", log_file)
     return 1
@@ -268,13 +416,14 @@ def main():
     if a.refetch:
         sys.exit(run_refetch(folder, log_file, not a.quiet, a.dry_run, a.name))
     if a.modules:
-        mods, up = a.modules.split(","), []
+        mods, up, arch_profile = a.modules.split(","), [], None
     else:
         profile = a.profile or json.loads((folder / "运行配置.json").read_text(encoding="utf-8-sig"))["版本"]
         if profile not in ("作者", "同事"):
             p.error(f"未知运行版本：{profile}")
-        mods, up = (MODULES, UP_MODULES) if profile == "作者" else (COLLEAGUE_MODULES, [])
-    sys.exit(run_check(folder, mods, up, log_file, not a.quiet, a.who))
+        mods, up, arch_profile = ((MODULES, UP_MODULES, profile) if profile == "作者"
+                                  else (COLLEAGUE_MODULES, [], profile))
+    sys.exit(run_check(folder, mods, up, log_file, not a.quiet, a.who, arch_profile=arch_profile))
 
 
 if __name__ == "__main__":
