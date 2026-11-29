@@ -41,6 +41,7 @@ for _f in (sys.stdout, sys.stderr):
         pass
 sys.path.insert(0, str(HERE))
 from 开盘基础 import SYMBOL  # noqa: E402  顺带加载日记库环境里的包（pandas）
+from 竞价规则 import HALF, HALF_BY, MIX_RATIO as MIX, NEAR  # noqa: E402
 import pandas as pd  # noqa: E402
 
 DATA = HERE / "数据"
@@ -56,7 +57,7 @@ WHO = YIDA + ("同事", "账号A", "账号B")
 
 def who_dir(who: str) -> Path:
     return ROOT / who if who in YIDA else ROOT
-NEAR, HALF, HALF_BY, MIX = 0.2, 0.5, {"ag": 1 / 3, "sn": 1 / 3, "ni": 1 / 3}, 0.9  # 同 竞价判断.py 的 NEAR、HALF、HALF_BY、MIX
+
 OPEN_SECS, PAIR_SECS = 2, 5  # 开盘 0–2 秒报的单算「开盘单」；开盘 5 秒内的成交算进开仓价差
 
 

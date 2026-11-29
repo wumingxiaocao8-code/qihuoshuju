@@ -45,6 +45,11 @@ SYMBOL = {"真": "✅", "半真": "▲", "假": "❌", "没针": "○", "不判�
 INE = {"sc", "lu", "nr", "bc", "ec"}
 EXCHANGE = {c: "INE" for c in INE}
 
+# 复盘模拟与历史程序回放共用的止盈/止损基础参数（11-02 夜定；未列品种用 SIM_TP / SIM_SL）
+SIM_VALID, SIM_TP, SIM_SL, SIM_DELAY = 5, 5, 10, 10
+SIM_TPSL = {"ag": (8, 8), "cu": (6, 6), "sc": (6, 10), "fu": (6, 20), "bu": (6, 20), "lu": (6, 20),
+            **{p: (4, 4) for p in ("al", "pb", "zn", "hc", "rb", "ao", "ru", "br", "nr")}, "nr-ru": (6, 10)}
+
 RATIO_BINS = [(0.7, "0.7‰ 以下"), (1.5, "0.7–1.5‰"), (math.inf, "1.5‰ 以上")]
 
 

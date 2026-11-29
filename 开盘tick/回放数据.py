@@ -2,11 +2,10 @@
 import json
 import pickle
 from pathlib import Path
-import 开盘基础  # 配置当前运行环境
+import 开盘基础 as rv  # 配置当前运行环境，提供门槛、止盈止损与针真假基础函数
 import numpy as np
 import pandas as pd
-import 开盘复盘 as rv
-import 竞价判断 as jd
+import 竞价规则 as jd
 import 看板配置 as fl
 import 回放口径 as hb
 from 色块规则 import decide
@@ -89,7 +88,7 @@ def label(r, prod, close="A", gate=None, relax=None):
     a, b = hb.snap(r, "腿1"), hb.snap(r, "腿2")
     c1, c2 = r["腿1"], r["腿2"]
     rl = (prod in jd.RELAX) if relax is None else relax
-    j = jd.judge(a, b, x1, x2, T, g, (c1, c2), 0.9, round(g / 3), rl, jd.SMALL.get(prod))
+    j = jd.judge(a, b, x1, x2, T, g, (c1, c2), jd.MIX_RATIO, round(g / 3), rl, jd.SMALL.get(prod))
     j["腿1昨收用"], j["腿2昨收用"] = x1, x2
     if prod in jd.FEE_SKIP and j.get("档") in ("真", "半真") and not j.get("重仓标记"):
         j["不重"] = "不重"

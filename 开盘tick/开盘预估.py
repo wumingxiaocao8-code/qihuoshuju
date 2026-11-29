@@ -66,7 +66,7 @@ if __name__ == "__main__":  # 只在直接跑本脚本时：竞价判断、套�
 from 报表格式 import write_rows  # noqa: E402
 from 看板配置 import LIST_FILE, read_list  # noqa: E402
 import 天勤行情 as tick  # noqa: E402  天勤连接、1 分钟线取昨收（顺带加载日记库环境里的包）
-import 开盘复盘 as rv  # noqa: E402  分档、系数、过去的针
+import 预估模型 as rv  # noqa: E402  分档、系数、过去的针（纯模块，不依赖开盘复盘入口）
 import 外盘数据 as wp  # noqa: E402  外盘数据源与东财新闻搜索
 
 import pandas as pd  # noqa: E402
@@ -653,8 +653,14 @@ def main():
     page.parent.mkdir(parents=True, exist_ok=True)
     write_csv(res, folder)
     page.write_text(build_page(res, page), encoding="utf-8")
-    if live:  # 预估也马上写进 复盘数据/开盘复盘.csv、.xlsx（这次开盘那几行先只有预估，开盘取完 tick 再补全）
-        rv.run()
+    if live:  # 预估也马上写进 复盘数据/开盘复盘.csv、.xlsx（用子进程调开盘复盘，不直接 import 入口脚本）
+        py = Path(sys.executable).with_name("python.exe")
+        py = py if py.exists() else Path(sys.executable)
+        try:
+            subprocess.run([str(py), str(HERE / "开盘复盘.py")], cwd=HERE, timeout=300,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except Exception as e:
+            print(f"顺带更新开盘复盘失败（{type(e).__name__} {e}），不影响预估页与通知")
     for it in res["品种"]:
         mv = it.get("外盘")
         legs = "、".join(f"{s.split('.')[-1]} {rv.fmt(l.get('预估'), 2)}" for s, l in it["腿"].items() if "预估" in l)

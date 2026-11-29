@@ -296,7 +296,7 @@ def text(x) -> str:
 
 def attach(cells: list[dict], rec: pd.DataFrame) -> None:
     """每格对上 开盘复盘.csv 的色块、判断、针，和当时贴的标记。"""
-    import 竞价判断 as jd
+    import 竞价规则 as jd
     idx = {(r["开盘"], r["组合"]): r for _, r in rec.iterrows()}
     live = {}  # 按开盘缓存当时的判断基准，兼容未保存「判断昨收价差」的旧复盘 CSV
     for c in cells:

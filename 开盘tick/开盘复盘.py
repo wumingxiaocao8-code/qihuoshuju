@@ -34,6 +34,7 @@ from 报表格式 import num, fmt, esc, table, Raw, page, CSS
 import math
 from 开盘基础 import (
     HERE, DATA, REVIEW, REC_FILE, NEEDLE_GATE, TICK, MULT, FEE_OPEN, FEE_CLOSE, SYMBOL, RATIO_BINS,
+    SIM_VALID, SIM_TP, SIM_SL, SIM_DELAY, SIM_TPSL,
     product_of, month_no, offset_of, session_of, needle_truth, read_csv, read_ticks, auction_snapshot, small, load_closes,
 )
 import re
@@ -50,17 +51,12 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 import 外盘数据 as wp  # noqa: E402
-
-COEF_FILE = REVIEW / "系数历史.csv"
-BASE_FILE = REVIEW / "针_日线基线.csv"
-PAGE_DIR = HERE / "复盘网页"  # 每次开盘后的复盘网页：复盘网页/2026-10-23_0900.html（按最近一次开盘命名）
-FORECAST_DIR = HERE / "预估"  # 每次开盘的预估网页：预估/2026-10-22_2100.html
-LEAD = timedelta(minutes=7)  # 预估在开盘前 7 分钟（20:53 / 8:53）
-BINS = [(1, "没波动"), (3, "小"), (6, "大"), (math.inf, "超大")]  # 外盘涨跌幅绝对值的上限（%）
-BUCKETS = [b for _, b in BINS]
-DIRS = ("涨", "跌")  # 外盘方向
-COEF_N, BAND_N, ALARM_N = 250, 60, 20  # 系数用最近 250 次，误差范围看最近 60 次，报警看最近 20 次
-DAY_MIN = 20  # 日盘攒够 20 次才单独算系数，之前借夜盘的
+import 竞价规则 as jd  # noqa: E402  59 分判断与挂价比例纯规则（不再导入入口 竞价判断.py）
+from 预估模型 import (  # noqa: E402,F401  外盘分档、回归系数与历史针查询权威实现（重导出兼容旧脚本）
+    ALARM_N, BAND_N, BASE_FILE, BINS, BUCKETS, COEF_COLS, COEF_FILE, COEF_N, DAY_MIN, DIRS,
+    FORECAST_DIR, LEAD, PAGE_DIR, bucket, direction_of, fit, load_coef, needle_base, opened,
+    ratio_bin, side, tick_history,
+)
 WEEK = "一二三四五六日"
 REC_COLS = ["开盘", "场次", "星期", "组合", "品种", "腿1", "腿2", "腿1相对主力", "腿1昨收", "腿2昨收", "昨收价差",
             "腿1竞价", "腿2竞价", "腿1竞价手数", "腿2竞价手数", "针", "针变化", "腿1跳空", "主力跳空", "针方向",
@@ -94,131 +90,7 @@ OUT_COLS += [c for c in REC_COLS if c not in OUT_COLS and c != "针变化"]
 # 收盘价.csv 没记最小变动价位时用这个
 # 腿1竞价占持仓的分档（‰）：10-22 从 3 次开盘看出来的，只是临时的线，攒多了再调
 TRUTHS = ("真", "半真", "假", "反向", "没针")
-# 照浮层标签做的模拟盈亏（10-31 加，口径照抄两年回放 分析/2026-10-27/fu和bu回测/脚本/回测.py 和 测试/2026-10-31_首笔半效果/c.py）：
-# 判 ✅▲ 的在首笔半挂一手，开盘后 SIM_VALID 秒内那半秒的成交均价差或立刻能成交的价比挂价好就成交（按那个更好的价算，不按挂价）；
-# 止盈 = 挂价往有利方向 SIM_TP 档、止损 = 比成交价亏 SIM_SL 档（按品种的见 SIM_TPSL），成交后 SIM_DELAY 秒内不止损，都按当时立刻能平的价平；
-# tick 只到开盘后 60 秒，到时按最后能平的价算（两年回放最多拿 300 秒）。全市场的量都算成自己的，是上限。
-SIM_VALID, SIM_TP, SIM_SL, SIM_DELAY = 5, 5, 10, 10
-# 按品种的止盈 / 止损档数（11-02 夜他定的，没列的品种用 SIM_TP / SIM_SL：sn ni sp ss 5 / 10）
-SIM_TPSL = {"ag": (8, 8), "cu": (6, 6), "sc": (6, 10), "fu": (6, 20), "bu": (6, 20), "lu": (6, 20),
-            **{p: (4, 4) for p in ("al", "pb", "zn", "hc", "rb", "ao", "ru", "br", "nr")}, "nr-ru": (6, 10)}  # nr-ru 11-05：两年回放 6/10 比 4/4 多赚约四分之一
-# MULT、FEE_OPEN、FEE_CLOSE 统一定义在 开盘基础.py（含 nr-ru 与 11-10、11-28 成交核对口径）
-COEF_COLS = ["品种", "开盘时间", "场次", "主力", "昨收", "开盘价", "国内跳空%", "外盘涨跌%", "外盘时段", "来源"]
-
-
-# ---------- 公共的小工具（开盘预估.py 也用） ----------
-
-def bucket(move) -> str:
-    if move is None or pd.isna(move):
-        return ""
-    return next(lab for hi, lab in BINS if abs(move) < hi)
-
-
-def direction_of(move) -> str:
-    """外盘方向：涨 / 跌；没有数或正好没动是空的。"""
-    m = num(move)
-    return "" if m is None or abs(m) < 1e-9 else ("涨" if m > 0 else "跌")
-
-
-def side(change, move) -> str:
-    """小草的定义：外盘涨、价差（腿1 − 腿2）比昨收价差往上 = 同向，外盘跌、价差往下也是同向；反过来 = 反向。
-    （2026-10-22 起；之前是反过来定的，针_日线基线.csv 的同向%、反向% 两列已对调）
-    change = 价差相对昨收价差的变化，move = 外盘涨跌%。"""
-    c, m = num(change), num(move)
-    if c is None or m is None:
-        return ""
-    if abs(m) < 1e-9:
-        return "外盘没动"
-    if abs(c) < 1e-9:
-        return "不变"
-    return "同向" if (c > 0) == (m > 0) else "反向"
-
-
-
-
-def ratio_bin(x) -> str:
-    v = num(x)
-    return "" if v is None else next(lab for hi, lab in RATIO_BINS if v < hi)
-
-
-
-
-
-
-
-
-# ---------- 系数（开盘预估.py 用） ----------
-
-def load_coef() -> pd.DataFrame:
-    df = read_csv(COEF_FILE)
-    if df is None:
-        return pd.DataFrame(columns=COEF_COLS)
-    df["开盘时间"] = pd.to_datetime(df["开盘时间"])
-    return df.dropna(subset=["国内跳空%", "外盘涨跌%"]).sort_values("开盘时间")
-
-
-def fit(coef: pd.DataFrame, product: str, session: str, before, move=None) -> dict | None:
-    """国内跳空% ≈ 系数 × 外盘涨跌%（不加截距），用这个品种在 before 之前最近 250 次开盘。
-    日盘攒够 20 次之前借夜盘的。返回系数、误差范围（最近 60 次的中间八成）、报警、这一档（同方向、同分档）国内跟了几成。"""
-    rows = coef[(coef["品种"] == product) & (coef["开盘时间"] < pd.Timestamp(before))]
-    day = rows[rows["场次"] == "日盘"]
-    use = day if session == "日盘" and len(day) >= DAY_MIN else rows[rows["场次"] == "夜盘"]
-    note = f"日盘只有 {len(day)} 次（攒够 {DAY_MIN} 次才单独算），先借夜盘的系数" if session == "日盘" and use is not day else ""
-    use = use.tail(COEF_N)
-    if len(use) < 20:
-        return None
-    x, y = use["外盘涨跌%"].to_numpy(float), use["国内跳空%"].to_numpy(float)
-    beta = float(x @ y / (x @ x))
-    res = y - beta * x
-    band = np.percentile(res[-BAND_N:], [10, 90])
-    r20 = res[-ALARM_N:]
-    alarms = []
-    if np.median(np.abs(r20)) > 2 * np.median(np.abs(res)):
-        alarms.append(f"误差变大：最近 {ALARM_N} 次的误差（中位 {np.median(np.abs(r20)):.2f}%）"
-                      f"是 {len(res)} 次（{np.median(np.abs(res)):.2f}%）的两倍多，外盘和国内的关系可能变了")
-    up, dn = int((r20 > 0).sum()), int((r20 < 0).sum())
-    if max(up, dn) >= 15:
-        alarms.append(f"偏一边：最近 {ALARM_N} 次有 {max(up, dn)} 次国内开得比预估{'高' if up > dn else '低'}")
-    out = {"系数": beta, "次数": len(use), "误差下沿%": float(band[0]), "误差上沿%": float(band[1]),
-           "报警": alarms, "说明": note, "起": use["开盘时间"].iloc[0], "止": use["开盘时间"].iloc[-1],
-           "来源": "、".join(dict.fromkeys(s.split("（")[0] for s in use["来源"]))}
-    b = bucket(move)
-    if b and direction_of(move):  # 这一档（外盘同方向、同分档）过去国内跟了几成；外盘涨跌太小时比值没意义，没波动档只看 0.3% 以上的
-        all_rows = rows[rows["场次"] == use["场次"].iloc[0]]
-        a = all_rows["外盘涨跌%"].abs()
-        lo = {"没波动": 0.3, "小": 1, "大": 3, "超大": 6}[b]
-        hi = {"没波动": 1, "小": 3, "大": 6, "超大": math.inf}[b]
-        s = all_rows[(a >= lo) & (a < hi) & ((all_rows["外盘涨跌%"] > 0) == (move > 0))]
-        out["这一档次数"] = len(s)
-        out["这一档跟了"] = float(np.median(s["国内跳空%"] / s["外盘涨跌%"])) if len(s) else None
-    return out
-
-
-def needle_base(product: str, offset, dirn: str, bkt: str):
-    """两年日线粗估（复盘数据/针_日线基线.csv）：外盘这个方向、这一档，针是同向还是反向、变化多大（针变化占主力昨收的 %，正 = 价差往上）。
-    offset 写「全部」= 几个组合合在一起。"""
-    base = read_csv(BASE_FILE)
-    if base is None or not bkt or not dirn or "外盘方向" not in base:
-        return None
-    r = base[(base["品种"] == product) & (base["腿1相对主力"].astype(str) == str(offset))
-             & (base["外盘方向"] == dirn) & (base["分档"] == bkt)]
-    return r.iloc[0].to_dict() if len(r) else None
-
-
-def tick_history(rec: pd.DataFrame, product: str, offset: int, dirn: str, bkt: str, before) -> dict:
-    """开盘复盘记下的 tick（同品种、腿1 相对主力同样几个月、外盘同方向同一档）：针和第一次真实成交各是同向还是反向。"""
-    if rec is None or not len(rec) or not bkt or not dirn or "外盘方向" not in rec:
-        return {"次数": 0}
-    s = rec[(rec["品种"] == product) & (rec["腿1相对主力"] == offset) & (rec["外盘方向"] == dirn) & (rec["分档"] == bkt)
-            & (pd.to_datetime(rec["开盘"], format="%Y-%m-%d %H:%M") < pd.Timestamp(before))]
-    s = opened(s)
-    out = {"次数": len(s)}
-    for k in ("针方向", "首笔方向"):
-        v = s[k].fillna("")
-        out[k] = {x: int((v == x).sum()) for x in ("同向", "反向", "不变")}
-    return out
-
-
+# SIM_*、MULT、FEE_OPEN、FEE_CLOSE 统一在 开盘基础.py；分档、回归系数与历史查询统一在 预估模型.py
 
 
 # ---------- 读一次开盘 ----------
@@ -504,7 +376,6 @@ def simulate_queue(folder: Path, spread: pd.DataFrame, open_ts, s1: str, s2: str
 def sim_cols(folder: Path, open_ts, s1: str, s2: str, rec: dict, tick) -> dict:
     """判 ✅▲ 的照标签模拟一手（模拟成交 是 / 否 / 没有首笔半）；判 ❌ 的也假设照做一次（模拟成交 写「❌假设…」），
     给记分卡数「错过的」和「❌ 省下的」。第 1 步判的 ❌ 没有猜首笔，按混合版用立刻能成交那边补一个。"""
-    import 竞价判断 as jd
     k, p = rec.get("59分判断"), rec.get("品种")
     # 方向、补算首笔半都用 59 分判断那套昨收（实盘 11-08 起是收盘前 30 秒均价），和挂价同一个基准；
     # 「昨收价差」列是收盘价.csv 的一分钟线末价，只给针真假等研究对照（11-08 审查：两套混用会把买卖方向算反）
@@ -537,10 +408,9 @@ def sim_cols(folder: Path, open_ts, s1: str, s2: str, rec: dict, tick) -> dict:
 
 def signal_cols(j: dict, o: datetime) -> dict:
     """11-10 加，规则七用：判了 ✅▲❌ 的格子，照**现在的规则**浮层会贴哪些标记（重几倍 / 腿2秒进 / 量少 / 换月 / 薄大 / 不重）、
-    什么色块（重 / 打 / 小 / 关）。直接调 竞价判断.tags_of 和 竞价浮层.verdict，规则改了这里跟着变。
+    什么色块（重 / 打 / 小 / 关）。直接调 竞价规则.tags_of 和 色块规则.decide，规则改了这里跟着变。
     老的实盘开盘当时还没有的标记：换月（11-07 才有）用那天的日行情补算（持仓比用日行情持仓，不是开盘前持仓）；
     薄大（10-30）、主力动得少（10-24）当时没存就没有，不补。"""
-    import 竞价判断 as jd
     kind = j.get("档")
     if kind not in ("真", "半真", "假") or not isinstance(j.get("组合"), str):
         return {}
@@ -572,13 +442,7 @@ def signal_cols(j: dict, o: datetime) -> dict:
             "色块规则版本": RULE_VERSION, "色块运行版本": PROFILE}
 
 
-def opened(rec: pd.DataFrame) -> pd.DataFrame:
-    """真开过盘、有 tick 的行（去掉只有预估的）。"""
-    return rec[rec["针"].notna() | rec["首笔价差"].notna()]
-
-
 def build_records(out: Path = DATA) -> pd.DataFrame:
-    import 竞价判断 as jd  # 59 分判断（竞价判断.py 也 import 本文件，放在这里免得互相 import 卡住）
     past = read_csv(REC_FILE)  # 上一次算的结果：回放算首笔区间时用（只看那次以前的开盘）
     rows = []
     for folder in sorted(out.glob("????-??-??_????")):
@@ -785,7 +649,6 @@ def walked(g: pd.DataFrame) -> pd.Series:
 def rule_auction(rec: pd.DataFrame) -> str:
     """规则五：59 分判断准不准。判成 ✅ ▲ ❌ 的，实际开成 真 / 半真 / 假 / 反向 各几根；首笔落没落在预计区间里。实盘、回放分开。
     11-06 加：首笔走了针的几成（中位）、单手排队参考模拟赚亏（不按门槛一刀切）；有腿进了交割月的另列在下面，不算进上面的命中率。"""
-    import 竞价判断 as jd
     s = rec[rec["59分判断"].isin(["真", "半真", "假"])]
     dlv = s.apply(in_delivery, axis=1) if len(s) else pd.Series(dtype=bool)
     rows = []
@@ -891,9 +754,8 @@ def queue_table(s: pd.DataFrame) -> str:
 
 
 def two_tier(s: pd.DataFrame) -> str:
-    """11-02 夜加：判 ✅▲ 的每组 10 手，「只挂首笔半 10 手」和「首笔半 n1 手 + 远档 n2 手」（竞价判断.FAR）各赚多少。
+    """11-02 夜加：判 ✅▲ 的每组 10 手，「只挂首笔半 10 手」和「首笔半 n1 手 + 远档 n2 手」（竞价规则.FAR）各赚多少。
     每档各按模拟的一手算（没成交算 0），两年回放说两层更好，这里用以后真实的开盘验证。"""
-    import 竞价判断 as jd
     s = s[s["品种"].isin(jd.FAR.keys()) & pd.to_numeric(s["远档"], errors="coerce").notna()]
     if not len(s):
         return ""
@@ -1072,7 +934,6 @@ def walk_ratio(d: pd.DataFrame) -> pd.DataFrame:
 def rule_walk(rec: pd.DataFrame) -> str:
     """规则八（11-21 加）：首笔走了立刻能成交偏移的几成，各品种实盘 vs 两年回放最近一年；首笔半挂在几成、最近够不够得着。
     研究见 测试/2026-11-21_首笔预测/小结.md：实盘首笔比两年更靠近昨收，30 秒后价差停的位置没变，是开盘第一下回得更快。"""
-    import 竞价判断 as jd
     base = []
     for f in sorted(REVIEW.glob("两年回放_*.csv")):
         x = read_csv(f)
@@ -1091,7 +952,7 @@ def rule_walk(rec: pd.DataFrame) -> str:
     rows = []
     for p in [None] + sorted(live["品种"].unique(), key=lambda x: -int((live["品种"] == x).sum())):
         a, b, c = (x if p is None else x[x["品种"] == p] for x in (h, live, recent))
-        pos = 0.9 * jd.half_of(p) if p else None
+        pos = jd.MIX_RATIO * jd.half_of(p) if p else None
         reach = f"{(c['r'] >= pos - 1e-9).mean() * 100:.0f}%（{len(c)} 根）" if p and len(c) else ""
         diff = c["r"].median() - a["r"].median() if len(a) and len(c) else np.nan
         rows.append(["全部" if p is None else p, f"{a['r'].median() * 10:.1f} 成（{len(a)}）" if len(a) else "—",
