@@ -212,30 +212,6 @@ def unalias(x):
     return x
 
 
-def flip_reversed(res: dict, flips: set) -> None:
-    """旧版配完再翻方向函数（当前未调用，留待用户确认回收站清理）。"""
-    turn = {"多开": "空开", "空开": "多开", "多平": "空平", "空平": "多平"}
-    neg = lambda v: None if v is None else (0.0 if v == 0 else -v)
-
-    def name(x):
-        a, b = x["组合"].split("-", 1)
-        x["组合"] = f"{b}-{a}"
-
-    for key, dcol, pcols in (("交易明细", "开仓方向", ("开仓点位", "平仓点位")), ("未平仓组合", "方向", ("开仓点位",)),
-                             ("期初仓位平仓", "平仓方向", ("平仓点位",)), ("异常", "方向", ()), ("组合汇总", None, ())):
-        for x in res.get(key, []):
-            if x.get("组合") not in flips:
-                continue
-            name(x)
-            if dcol and x.get(dcol) in turn:
-                x[dcol] = turn[x[dcol]]
-            for c in pcols:
-                x[c] = neg(x.get(c))
-            for a, b in (("腿1开仓均价", "腿2开仓均价"), ("腿1平仓均价", "腿2平仓均价")):
-                if a in x and b in x:
-                    x[a], x[b] = x[b], x[a]
-
-
 def load_skill():
     import 成交配对
     return 成交配对

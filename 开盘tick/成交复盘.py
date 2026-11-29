@@ -16,7 +16,7 @@ from 成交账本 import (  # noqa: E402,F401  公共配对、账本、分钟价
     AFTER_MIN, CROSS, EARLIER_DAYS, EPS, EXCHANGE, LIST_FILE, MIN_MINUTES, MULT,
     OPEN_SECONDS, ORDERS, PAGES, PAIRS, RECENT_DAYS, REC_FILE, SKILL, TRADES, TRADE_ROOT, YIDA,
     _order, account_day, add, assign_legs, book_before, day_from_name, fetch_market,
-    flip_reversed, full_time, import_files, intraday_section, judge, leg2_map, list_pairs,
+    full_time, import_files, intraday_section, judge, leg2_map, list_pairs,
     load_skill, minute_calendar, money, mult, net, night_date, normalize, opens,
     opening_section, pair, pair_norm, pct_rank, prod, roll, sign, spread_at, spread_minutes,
     spread_pnl, summary_section, symbol, sync_laolu, unalias, verdict_cell,
