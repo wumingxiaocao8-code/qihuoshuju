@@ -73,7 +73,7 @@ def hist_from_closes(a: dict, b: dict, o: datetime) -> list:
 def prep(name: str) -> None:
     """另开的进程：连天勤取看板每腿的 5 分钟线，算每格的前 40 节高低，写 数据/name/出界区间.json。"""
     threading.Timer(PREP_LIMIT, lambda: os._exit(3)).start()  # 到时间还没完就整个进程退出，不留尾巴
-    import 开盘tick as tick
+    import 天勤行情 as tick
     import 开盘基础 as rv
     from 看板配置 import board_and_list
     o = datetime.strptime(name, "%Y-%m-%d_%H%M")

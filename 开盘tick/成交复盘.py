@@ -411,7 +411,7 @@ def minute_calendar(api, frames: dict) -> pd.DatetimeIndex:
 def fetch_market(minute: set, daily: set, day: str) -> tuple[dict, dict, str | None, pd.DatetimeIndex]:
     """返回分钟线、各合约逐日价格、day 的前一个交易日，以及分钟线归属用的交易日历。
     天勤报价里有这一天、前一天的结算价就用结算价（和快期盯市一样），更早的用日线收盘价。"""
-    import 开盘tick as tk  # 天勤账号、连接、分钟线都用开盘tick.py 里的
+    import 天勤行情 as tk  # 天勤账号、连接、分钟线统一从纯模块加载
     api = tk.connect()
     try:
         k = {c: tk.minute_klines(api, symbol(c)) for c in sorted(minute)}

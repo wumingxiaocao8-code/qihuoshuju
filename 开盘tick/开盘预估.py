@@ -65,7 +65,7 @@ if __name__ == "__main__":  # 只在直接跑本脚本时：竞价判断、套�
 
 from 报表格式 import write_rows  # noqa: E402
 from 看板配置 import LIST_FILE, read_list  # noqa: E402
-import 开盘tick as tick  # noqa: E402  天勤连接、1 分钟线取昨收（顺带加载日记库环境里的包）
+import 天勤行情 as tick  # noqa: E402  天勤连接、1 分钟线取昨收（顺带加载日记库环境里的包）
 import 开盘复盘 as rv  # noqa: E402  分档、系数、过去的针
 import 外盘涨跌 as wp  # noqa: E402  外盘数据源
 

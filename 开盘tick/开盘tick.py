@@ -19,64 +19,37 @@
 可选：--seconds 60  开盘后取几秒；--out 目录  默认本文件夹下的「数据」，指定其他目录时只取数，不更新正式复盘。
 """
 import argparse
-import json
-import site
 import sys
-import time
 from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 LIST_FILE = HERE / "合约.txt"
 LOG_FILE = HERE / "运行日志.txt"
-AUTH_FILE = Path.home() / ".tqsdk_auth.json"
 
 # 任务计划用 pythonw 运行，没有控制台，输出写进运行日志
 if sys.stdout is None:
     sys.stdout = sys.stderr = open(LOG_FILE, "a", encoding="utf-8", buffering=1)
 
-# 日记库 venv 里的 python.exe 被 Windows 智能应用控制拦了，用原版 Python 跑，从这里加载装好的包
-VENV_SITE = Path.home() / ".venvs" / "vault" / "Lib" / "site-packages"
-if VENV_SITE.exists():
-    site.addsitedir(str(VENV_SITE))
-
+from 天勤行情 import (  # noqa: E402  顺带加载 .venvs/vault 的包
+    AUTH_FILE, SESSION_ENDS, VENV_SITE, TqApi, TqAuth,
+    close_before, connect, contract_info, load_auth, minute_klines,
+)
 import pandas as pd  # noqa: E402
-from tqsdk import TqApi, TqAuth  # noqa: E402
 from 报表格式 import read_rows, write_rows  # noqa: E402
 from 看板配置 import read_list as _read_list  # noqa: E402
 
-# 外盘涨跌、开盘复盘 11-10 起用到时才 import（save_closes、main 的 finally）：11-10 早 9:03 开盘复盘.py 一个名字写错，
-# 这里一 import 就崩，整场 tick 没取。现在它们 import 失败只打印，取 tick 照样跑（竞价判断等别的文件都是自己 import 它们，不经过这里）
+# 外盘涨跌、开盘复盘 11-10 起用到时才在 after_ticks 动态调用：避免后处理异常连累取 tick
 
 OPENS = ["21:00:00", "09:00:00"]  # 夜盘、日盘开盘；竞价那张快照在开盘前一分钟内
 CLOSE_HEAD = ["合约", "收盘价", "收盘时间", "到期日", "最小变动价位", "合约乘数"]
-SESSION_ENDS = {"15:00", "23:00", "01:00", "02:30"}  # 收盘之后才到的那根 1 分钟线，时间就是收盘时刻
 COLS = {"last_price": "最新价"}
 for _i, _n in enumerate("一二三四五", start=1):  # 五档盘口；上期所、能源中心有五档，大商所、郑商所只有一档、其余为空
     COLS |= {f"bid_price{_i}": f"买{_n}价", f"bid_volume{_i}": f"买{_n}量",
              f"ask_price{_i}": f"卖{_n}价", f"ask_volume{_i}": f"卖{_n}量"}
 COLS |= {"成交手数": "成交手数", "均价": "均价", "open_interest": "持仓量", "持仓变化": "持仓变化"}
-
-
-def load_auth() -> TqAuth:
-    if not AUTH_FILE.exists():
-        sys.exit(f"找不到账号文件 {AUTH_FILE}")
-    a = json.loads(AUTH_FILE.read_text(encoding="utf-8"))
-    if a.get("user", "").startswith("在这里"):
-        sys.exit(f"先用记事本打开 {AUTH_FILE}，把快期账户和密码填进去")
-    return TqAuth(a["user"], a["password"])
-
-
-def connect(tries: int = 5) -> TqApi:
-    """刚开机时网络可能还没好，连不上就每分钟重试一次。"""
-    for i in range(1, tries + 1):
-        try:
-            return TqApi(auth=load_auth(), disable_print=True)  # 不打印天勤自带的模拟账户信息
-        except Exception as e:
-            print(f"第 {i} 次连接天勤失败：{e}")
-            if i == tries:
-                raise
-            time.sleep(60)
 
 
 def read_list() -> list[str]:
@@ -129,33 +102,6 @@ def fetch(api: TqApi, symbol: str) -> pd.DataFrame:
     df["均价"] = (amt / (df["成交手数"] * mult)).where(df["成交手数"] > 0).round(2)
     df["持仓变化"] = df["open_interest"].diff()
     return df[list(COLS)].rename(columns=COLS)
-
-
-def minute_klines(api: TqApi, symbol: str, length: int = 10000) -> pd.DataFrame:
-    """1 分钟线（时间是这一分钟开始的时刻，北京时间）。免费版最多 10000 根，活跃合约约两三周。"""
-    k = api.get_kline_serial(symbol, 60, data_length=length)
-    k = k[k["datetime"] > 0].dropna(subset=["close"]).copy()
-    k.index = pd.DatetimeIndex(pd.to_datetime(k["datetime"].astype("int64"), utc=True)).tz_convert("Asia/Shanghai").tz_localize(None)
-    return k[["close", "volume"]]
-
-
-def close_before(k: pd.DataFrame, open_ts, now=None):
-    """open_ts 这次开盘之前国内最后一次收盘：(收盘价, 收盘时刻)。
-    = 开盘前 60 秒以前的最后一根 1 分钟线（竞价那根不算）；now 是回放用的「现在」，还没走完的分钟线不算。"""
-    w = k[k.index < pd.Timestamp(open_ts) - pd.Timedelta(60, unit="s")]
-    if now is not None:
-        w = w[w.index + pd.Timedelta(60, unit="s") <= pd.Timestamp(now)]
-    if not len(w):
-        return None
-    t = w.index[-1]
-    end = t if t.strftime("%H:%M") in SESSION_ENDS else t + pd.Timedelta(60, unit="s")
-    return float(w["close"].iloc[-1]), end.to_pydatetime()
-
-
-def contract_info(api: TqApi, symbol: str) -> dict:
-    q = api.get_quote(symbol)
-    ex = datetime.fromtimestamp(q.expire_datetime) if q.expire_datetime == q.expire_datetime and q.expire_datetime else None
-    return {"到期日": f"{ex:%Y-%m-%d}" if ex else "", "最小变动价位": q.price_tick, "合约乘数": q.volume_multiple}
 
 
 def save_closes(info: dict, out: Path) -> None:

@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import 成交复盘 as cf  # noqa: E402  分钟价差、分位、常量都用成交复盘的，两边口径一样（它也负责把 venv 的包加进来）
-import 开盘tick as tk  # noqa: E402
+import 天勤行情 as tk  # noqa: E402
 import pandas as pd  # noqa: E402
 from 看板配置 import BOARD_FILE, board_cells as _board_cells  # noqa: E402
 

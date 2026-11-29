@@ -84,7 +84,7 @@ else:  # 手动跑、输出接到管道里时按 GBK 编码，✅ ▲ 这类印�
         except (AttributeError, ValueError):
             pass
 
-import 开盘tick as tick  # noqa: E402  天勤账号（不读出来）、合约清单（顺带加载日记库环境里的包）
+import 天勤行情 as tick  # noqa: E402  天勤账号（不读出来）、分钟线与 30 秒均价昨收（保留别名 tick 兼容旧测试）
 import 开盘基础 as rv  # noqa: E402  门槛、最小变动价位、读 tick、网页样式
 import 开盘时段 as pre  # noqa: E402  下一次开盘、这次有没有开盘
 from 看板配置 import board_and_list
@@ -163,12 +163,12 @@ KINDS = tuple(SYMBOL)
 # ---- 实盘的时间 ----
 SHOW = 60  # 标签开盘后再留 60 秒
 EARLIEST, LATEST = timedelta(minutes=10), timedelta(seconds=90)  # 开盘前 10 分钟以内、HH:58:30 以前才跑
-AUCTION = timedelta(seconds=60)  # 竞价那张快照在开盘前一分钟里（20:59:00.5）
+AUCTION = tick.AUCTION  # 竞价那张快照在开盘前一分钟里（20:59:00.5）
 SUBSCRIBE_STOP = timedelta(seconds=100)  # 离开盘 100 秒（HH:58:20）还没订阅上的合约不再逐个试，留时间重连、按时写结果（11-09）
 GIVE_UP = timedelta(seconds=20)  # HH:59:40 还没收到竞价快照，就当这次没开盘
 SETTLE = 3  # 第一张竞价快照到了以后，最多再等 3 秒等其余的
 CLOSE_BY = timedelta(seconds=20)  # 取 30 秒均价要的 tick 最晚等到竞价前 20 秒（HH:58:40），没到的合约昨收退回收盘快照（11-08 审查）
-CLOSE_AVG = 30  # 昨收 = 上一节收盘前 30 秒成交均价（11-08 起，测试/2026-11-08_昨收算法/小结.md；5 秒效果只有约三分之一）；0 = 回到最后一笔
+CLOSE_AVG = tick.CLOSE_AVG  # 昨收 = 上一节收盘前 30 秒成交均价；0 = 回到最后一笔
 NTP = ("ntp.aliyun.com", "ntp.tencent.com", "cn.pool.ntp.org")  # 问标准时间（10-23 晚发现这台电脑的时钟慢了 14.7 秒）
 CLOCK_WARN = 3  # 电脑时钟差 3 秒以上，提示里说一声
 CSV_COLS = ["色块字段版本", "重仓倍数", "重仓量少", "开盘", "组合", "腿1", "腿2", "品种", "档", "符号", "首笔下沿", "首笔上沿", "理由", "昨收价差", "腿1竞价", "腿2竞价",
@@ -649,16 +649,10 @@ def leg2_book(j: dict, x: dict | None, t: float, o: datetime, product: str) -> d
 
 # ---------- 快照 ----------
 
-def num(x):
-    return rv.num(x)
-
-
-def when(x):
-    """天勤的 datetime 字符串（2026-10-23 20:59:00.500000）→ datetime；空的返回 None。"""
-    try:
-        return pd.Timestamp(x).to_pydatetime() if x else None
-    except (ValueError, TypeError):
-        return None
+num = rv.num
+when = tick.when
+before_of = tick.before_of
+prefetch_ticks = tick.prefetch_ticks
 
 
 def snap_from_ticks(df, o: datetime) -> dict | None:
@@ -676,22 +670,8 @@ def snap_from_ticks(df, o: datetime) -> dict | None:
 LEVELS = [(1, "一"), (2, "二"), (3, "三"), (4, "四"), (5, "五")]  # 快照里五档：买1价…卖5量（tick 文件里叫 买一价…卖五量）
 
 
-def before_of(q) -> dict:
-    """竞价前那一刻（上一节收盘）的状态：时间、最新价、成交量、持仓。"""
-    return {"时间": when(q.datetime), "最新价": num(q.last_price), "成交量": num(q.volume), "持仓": num(q.open_interest)}
-
-
 def before_from_ticks(api, s: str, o: datetime) -> dict | None:
-    """连上天勤时竞价快照已经到了：从最近的 tick 里找竞价前最后一张。"""
-    df = api.get_tick_serial(s, data_length=30)
-    df = df.dropna(subset=["datetime"])
-    t = pd.to_datetime(df["datetime"].astype("int64"), utc=True).dt.tz_convert("Asia/Shanghai").dt.tz_localize(None)
-    df = df[(t < pd.Timestamp(o - AUCTION)).to_numpy()]
-    if not len(df):
-        return None
-    r = df.iloc[-1]
-    return {"时间": pd.Timestamp(int(r["datetime"]), tz="UTC").tz_convert("Asia/Shanghai").tz_localize(None).to_pydatetime(),
-            "最新价": num(r["last_price"]), "成交量": num(r["volume"]), "持仓": num(r["open_interest"])}
+    return tick.before_from_ticks(api, s, o, auction=AUCTION)
 
 
 def snap_from_quote(q, before: dict, o: datetime, carry: bool = False) -> dict:
@@ -712,103 +692,12 @@ def snap_from_quote(q, before: dict, o: datetime, carry: bool = False) -> dict:
                for w, a in (("买", "bid"), ("卖", "ask")) for x, y in (("价", "price"), ("量", "volume"))}}
 
 
-def prefetch_ticks(api, symbols, until: datetime, clock) -> dict:
-    """一次订阅所有合约的 tick 序列（算 30 秒均价用），最多等到 until（按 clock 的标准时间）。返回 {合约: tick 序列}，到点没收全的不在里面。
-    11-08 审查：原来逐个同步 get_tick_serial，一个合约卡住最多等 158 秒，会拖过竞价、整场判断作废。
-    在 task 里调用 get_tick_serial 不阻塞，只发订阅，数据到没到用 is_serial_ready 看。"""
-    dfs = {}
-
-    async def sub():
-        for s in symbols:
-            try:
-                dfs[s] = api.get_tick_serial(s, data_length=400)
-            except Exception as e:
-                print(f"{s} 订阅 tick 序列失败：{type(e).__name__} {e}")
-
-    task = api.create_task(sub())
-    while True:
-        left = (until - clock()).total_seconds()
-        if left <= 0 or (task.done() and all(api.is_serial_ready(d) for d in dfs.values())):
-            break
-        api.wait_update(deadline=time.time() + min(0.5, left))
-    ready = {s: d for s, d in dfs.items() if api.is_serial_ready(d)}
-    late = [s for s in symbols if s not in ready]
-    if late:
-        print(f"到 {until:%H:%M:%S} 还没收全 tick 序列：{'、'.join(late)}，这些合约昨收退回收盘快照")
-    return ready
-
-
 def close_avg(api, s: str, o: datetime, n: int = None, df: pd.DataFrame = None):
-    """昨收（11-08 起）：上一节收盘前最后 n 秒（CLOSE_AVG）的成交量加权均价 = 成交额增量 ÷ (成交手数 × 合约乘数)，
-    和 测试/2026-11-08_昨收算法/a_收盘价.py 的 B30 同一个算法（窗口 = (收盘时刻 − n 秒, 收盘时刻]）。
-    这段没成交、取不到 tick、找不到收盘那节，返回 None，交给 close_of 用最后一笔。"""
-    n = n or CLOSE_AVG
-    if df is None:
-        return None
-    df = df[df["datetime"] > 0].dropna(subset=["datetime", "volume", "amount"])
-    if not len(df):
-        return None
-    t = pd.to_datetime(df["datetime"].astype("int64"), utc=True).dt.tz_convert("Asia/Shanghai").dt.tz_localize(None).to_numpy()
-    df = df.assign(t=t)
-    df = df[df["t"] < pd.Timestamp(o - AUCTION)]  # 竞价那张和之后的不要
-    ends = df["t"].dt.ceil("min")
-    hit = ends.dt.strftime("%H:%M").isin(tick.SESSION_ENDS) & (df["t"] > ends - pd.Timedelta(minutes=2))
-    if not hit.any():
-        return None
-    e = ends[hit].max()  # 上一节收盘时刻（15:00 / 23:00 / 01:00 / 02:30）
-    dv, da, gap = df["volume"].diff(), df["amount"].diff(), df["t"].diff()
-    # 冷门合约的序列可能跨节：夜盘最后一笔在 22:58，却仍留着下午 14:59 的快照。
-    # 候选收盘以后已经有成交（含新交易日累计量重置），它就不是上一节的昨收；交给 close_of 退回最后一笔。
-    # 只有时间更新、累计量额没变的盘前快照不算新成交。
-    if ((df["t"] > e) & (df["volume"] > 0) & ((dv != 0) | (da != 0))).any():
-        return None
-    # 11-15 修：夜盘 20:57 取下午 15:00 收盘的序列时，sc2612、fu2612 这类近月冷门腿会混进更早时段的成交
-    # （11-10 ~ 11-13 夜盘 4 次，近月腿偏到全天均价那边 30–45 档；11-13 fu2612 收盘前 30 秒成交全在 4432–4441，算出约 4387）。
-    # 只看收盘前 n 秒 + 10 分钟这一段：去掉累计量为 0 的盘前快照、累计量比前面小的旧快照，再按相邻两张的增量算。
-    seg = df[(df["t"] > e - pd.Timedelta(seconds=n) - pd.Timedelta(minutes=10)) & (df["t"] <= e) & (df["volume"] > 0)]
-    seg = seg[seg["volume"] >= seg["volume"].cummax()]
-    dv, da, gap = seg["volume"].diff(), seg["amount"].diff(), seg["t"].diff()
-    w = (seg["t"] > e - pd.Timedelta(seconds=n)) & (dv > 0) & (da > 0) & (gap <= pd.Timedelta(minutes=10))
-    v = dv[w].sum()
-    q = api.get_quote(s)
-    mult = num(q.volume_multiple)
-    if not v or not mult:
-        return None
-    avg = float(da[w].sum() / (v * mult))
-    # 再兜一层：均价必须落在这段成交价（窗口里每张的最新价 + 窗口前一张）的范围里，差一档以内；不在就交给 close_of 用最后一笔
-    pos = [seg.index.get_loc(i) for i in seg.index[w]]
-    px = seg["last_price"].iloc[sorted(set(pos) | {max(p - 1, 0) for p in pos})]
-    t1 = num(q.price_tick) or 0
-    if px.notna().any() and not (px.min() - t1 - 1e-9 <= avg <= px.max() + t1 + 1e-9):
-        print(f"{s} 收盘前 {n} 秒均价 {avg:.4f} 不在这段成交价 {px.min():g} ~ {px.max():g} 里，昨收改用最后一笔")
-        return None
-    return round(avg, 6)
+    return tick.close_avg(api, s, o, n=CLOSE_AVG if n is None else n, df=df, auction=AUCTION)
 
 
 def close_of(api, s: str, before: dict, o: datetime, df: pd.DataFrame = None, late: bool = False):
-    """昨收：先用收盘前 30 秒成交均价（close_avg，11-08 起，两年回放比最后一笔好：真针判 ❌ 少约一成、盈亏 18 个品种 15 个变好，
-    见 测试/2026-11-08_昨收算法/小结.md）；那段没成交 / 取不到，退回竞价前最后一张快照的最新价（上一节收盘价）。
-    万一那张快照是开盘前几分钟才推的（不是收盘那张），改用 1 分钟线（late = 已过 CLOSE_BY 就不再联网取，免得拖过竞价）。
-    df = prefetch_ticks 取好的 tick 序列，没有就不算均价。"""
-    if CLOSE_AVG:
-        try:
-            c = close_avg(api, s, o, df=df)
-            if c is not None:
-                return c, f"{CLOSE_AVG}秒均价"
-        except Exception as e:
-            print(f"{s} 收盘均价没算出来：{type(e).__name__} {e}")
-    bt = before.get("时间")
-    if before.get("最新价") is not None and bt is not None and bt < o - timedelta(minutes=6):
-        return before["最新价"], "收盘快照"
-    if late:
-        return before.get("最新价"), "快照"
-    try:
-        c = tick.close_before(tick.minute_klines(api, s, 30), o)
-        if c:
-            return c[0], "1 分钟线"
-    except Exception as e:
-        print(f"{s} 1 分钟线没取到：{type(e).__name__} {e}")
-    return before.get("最新价"), "快照"
+    return tick.close_of(api, s, before, o, df=df, late=late, close_avg_sec=CLOSE_AVG)
 
 
 # ---------- 输出 ----------

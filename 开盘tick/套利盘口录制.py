@@ -32,8 +32,11 @@ LOG_FILE = OUT / "套利盘口_运行日志.txt"
 if sys.stdout is None:  # 任务计划用 pythonw 运行，没有控制台，输出写进运行日志
     sys.stdout = sys.stderr = open(LOG_FILE, "a", encoding="utf-8", buffering=1)
 
-import 开盘预估 as pre  # noqa: E402  有没有这次开盘（节假日、节前一晚）
-from 套利盘口查询 import EXCHANGES, TqApi, list_combos, load_auth, num  # noqa: E402
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from 开盘时段 import has_opening as _has_opening  # noqa: E402  有没有这次开盘（节假日、节前一晚）
+from 天勤行情 import EXCHANGES, TqApi, list_combos, load_auth  # noqa: E402
+from 报表格式 import num  # noqa: E402
 from 看板配置 import BOARD_FILE, LIST_FILE, PLAIN_SYMBOL as PLAIN, board_legs as _board_legs  # noqa: E402
 
 TEST_DIR = HERE.parent / "测试" / "2026-11-09_套利盘口录制"
@@ -124,7 +127,7 @@ class Sink:
 
 def has_opening(api, o: datetime) -> bool:
     cal = api.get_trading_calendar(start_dt=(o - timedelta(days=20)).date(), end_dt=(o + timedelta(days=20)).date())
-    return pre.has_opening(o, {d.date() for d in cal[cal["trading"]]["date"]})
+    return _has_opening(o, {d.date() for d in cal[cal["trading"]]["date"]})
 
 
 def run(o: datetime, open_from: datetime, end: datetime, folder: Path, check: bool) -> None:

@@ -19,7 +19,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import 开盘tick  # noqa: E402,F401  加载 venv 的包、账号和连接函数
+import 天勤行情 as tq  # noqa: E402  加载 venv 的包、账号和连接函数
 import pandas as pd  # noqa: E402
 from 开盘基础 import INE, full_symbol as symbol  # noqa: E402
 
@@ -85,7 +85,7 @@ def one(pair: str, k: dict) -> dict:
 
 def main():
     pairs = latest_pairs()
-    api = 开盘tick.connect(tries=3)
+    api = tq.connect(tries=3)
     try:
         syms = sorted({symbol(c.strip()) for p in pairs for c in p.split("−")})
         k = {s: api.get_kline_serial(s, 60, data_length=8000) for s in syms}
