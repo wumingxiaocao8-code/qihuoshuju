@@ -92,10 +92,12 @@ SSOT_CONST_OWNERS = {
     "SMALL": "竞价规则", "LEG2_ALWAYS": "竞价规则", "LEG2_STRONG": "竞价规则",
     "DELIVERY_SKIP": "竞价规则", "BOOK_SHOW": "竞价规则", "THIN_STEP": "竞价规则",
     "BINS": "预估模型",
+    "YIDA": "成交账本",
 }
 SSOT_DEF_OWNERS = {
     "Policy": "色块规则", "decide": "色块规则",
     "close_avg": "天勤行情", "main_month": "主力表",
+    "MONITORINFO": "博易云窗口",
 }
 IMPORT_TIMEOUT = 90  # 一个模块 import 超过 90 秒算失败（正常 1–3 秒）
 WORKERS = 4  # 同时试几个（开盘前别把电脑占满）

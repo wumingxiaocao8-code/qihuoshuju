@@ -41,17 +41,13 @@ for _f in (sys.stdout, sys.stderr):
         pass
 sys.path.insert(0, str(HERE))
 from 开盘基础 import SYMBOL  # noqa: E402  顺带加载日记库环境里的包（pandas）
+from 成交账本 import ORDERS as ROOT, TRADES as RAW, YIDA  # noqa: E402  益达三号与成交目录唯一权威来源
 from 竞价规则 import HALF, HALF_BY, MIX_RATIO as MIX, NEAR  # noqa: E402
 import pandas as pd  # noqa: E402
 
 DATA = HERE / "数据"
-ROOT = HERE.parent / "成交" / "委托记录"
-RAW = HERE.parent / "成交" / "原始记录"
 OUT_DIR = ROOT / "复盘"
 ORDER_CSV, PAIR_CSV = ROOT / "开盘委托.csv", ROOT / "开盘组合.csv"
-# 11-13 起益达那边分三个子文件夹（文件夹名就是「谁」，文件名照样写 日期_谁_所有委托单.csv）：
-#   老陆旧版 = 老陆的号 11-06 ~ 11-13（原来叫「老陆」）；超十跳版 = 老陆同一个号改成超 10 跳挂价以后；益达原版 = 益达新开、程序不改的号（对照）。
-YIDA = ("老陆旧版", "超十跳版", "益达原版")
 WHO = YIDA + ("同事", "账号A", "账号B")
 
 

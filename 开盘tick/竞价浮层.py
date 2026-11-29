@@ -94,17 +94,10 @@ TAG_SAMPLES = {"sc": ("首笔 -3.86  首笔估 -5.93\n首笔区间 (-6.5 ~ -3.1)
                "nr": ("首笔 -40 ~ -15", (("重2.3", "重"), ("量少", "少"))),
                "br": ("首笔 -95.0  首笔估 -72.5\n首笔区间 (-110 ~ -60)",(("重2.6", "重"), ("换月", "换")))}
 
-# 用自己的一份 user32，设参数类型不影响同一进程里别的代码
+# 用自己的一份 user32，设参数类型不影响同一进程里别的代码（窗口定位与显示器枚举见 博易云窗口.py）
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-user32.EnumWindows.argtypes = [WNDENUMPROC, wt.LPARAM]
-user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
 user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
-user32.IsWindowVisible.argtypes = [wt.HWND]
-user32.IsIconic.argtypes = [wt.HWND]
-user32.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
-user32.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
 user32.WindowFromPoint.argtypes = [wt.POINT]
 user32.WindowFromPoint.restype = wt.HWND
 user32.GetAncestor.argtypes = [wt.HWND, ctypes.c_uint]
@@ -116,21 +109,6 @@ user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
 user32.SetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_ssize_t]
 user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
 user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
-user32.GetDpiForWindow.argtypes = [wt.HWND]
-user32.GetDpiForWindow.restype = wt.UINT
-user32.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
-user32.MonitorFromWindow.restype = wt.HMONITOR
-kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
-kernel32.OpenProcess.restype = wt.HANDLE
-kernel32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
-kernel32.CloseHandle.argtypes = [wt.HANDLE]
-
-
-class MONITORINFO(ctypes.Structure):
-    _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT), ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
-
-
-user32.GetMonitorInfoW.argtypes = [wt.HMONITOR, ctypes.POINTER(MONITORINFO)]
 GWL_EXSTYLE, GA_ROOT = -20, 2
 WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_TOOLWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE = 0x8, 0x20, 0x80, 0x80000, 0x08000000
 WS_POPUP, SW_SHOWNOACTIVATE, WM_TIMER, ULW_ALPHA = 0x80000000, 4, 0x0113, 2
