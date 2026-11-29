@@ -9,6 +9,21 @@ LOTS_DEFAULT = (40, 100, 200)
 HERE = Path(__file__).resolve().parent
 
 BOARD_FILE = HERE / "看板.txt"
+LIST_FILE = HERE / "合约.txt"
+PLAIN_SYMBOL = re.compile(r"\b(?:SHFE|INE)\.[a-z]+\d{4}\b")
+
+
+def product_of(symbol: str) -> str:
+    """SHFE.ag2612 / ag2612 → ag"""
+    return re.match(r"[A-Za-z]+", symbol.split(".")[-1]).group().lower()
+
+
+def read_list(f: Path = LIST_FILE) -> list[str]:
+    """合约.txt：一行一组或一个合约，# 后面是注释。"""
+    items = []
+    for line in f.read_text(encoding="utf-8").splitlines():
+        items += line.split("#")[0].split()
+    return items
 
 REF_DIR = HERE / "复盘数据" / "看板样子"  # --test 时存的每格标题样子
 
@@ -64,7 +79,7 @@ def pair_key(item: str) -> str:
 def label_name(s1: str, s2: str) -> str:
     """标签上的组合名：同品种写 sc2701-2612，跨品种写全 nr2612-ru2701。"""
     c1, c2 = s1.split(".")[-1], s2.split(".")[-1]
-    p1, p2 = (re.match(r"[A-Za-z]+", c).group().lower() for c in (c1, c2))
+    p1, p2 = product_of(c1), product_of(c2)
     return f"{c1}-{c2[len(p2):]}" if p1 == p2 else f"{c1}-{c2}"
 
 def board_pairs(board: dict) -> list[tuple[str, str]]:
@@ -72,11 +87,42 @@ def board_pairs(board: dict) -> list[tuple[str, str]]:
     return [tuple(x.split(",")) for row in board["格子"] for x in row if len(x.split(",")) == 2]
 
 
-def board_and_list() -> list:
+def board_cells(f: Path = BOARD_FILE) -> list[tuple[str, str]]:
+    """看板.txt 的格子：[(第几排第几格, 腿1-腿2)]，空格子跳过。"""
+    board = read_board(f)
+    cells = []
+    for i, r in enumerate(board["格子"], 1):
+        for j, item in enumerate(r, 1):
+            key = pair_key(item)
+            if key:
+                cells.append((f"{i}-{j}", key))
+    return cells
+
+
+def board_combos(f: Path = BOARD_FILE) -> list[tuple[str, str, int, str, int]]:
+    """看板.txt 的格子 → [(组合, 品种1, 年月1, 品种2, 年月2)]；年月写成 2701 这种。"""
+    out = []
+    for s1, s2 in board_pairs(read_board(f)):
+        legs = [s1.split(".")[-1], s2.split(".")[-1]]
+        m = [re.fullmatch(r"([a-z]+)(\d{4})", x) for x in legs]
+        out.append(("-".join(legs), m[0][1], int(m[0][2]), m[1][1], int(m[1][2])))
+    return out
+
+
+def board_legs(board_f: Path = BOARD_FILE, list_f: Path = LIST_FILE) -> set[str]:
+    """看板.txt 与 合约.txt 里出现过的全部 SHFE/INE 单腿合约代码。"""
+    out: set[str] = set()
+    for f in (board_f, list_f):
+        if f.exists():
+            for line in f.read_text(encoding="utf-8").splitlines():
+                out |= set(PLAIN_SYMBOL.findall(line.split("#")[0]))
+    return out
+
+
+def board_and_list(board_f: Path = BOARD_FILE, list_f: Path = LIST_FILE) -> list:
     """要判断的组合：看板上的（按格子顺序）+ 合约.txt 里的，去重。"""
-    pairs = [tuple(p) for p in board_pairs(read_board())]
-    import 开盘tick as tick
-    pairs += [tuple(x.split(",")) for x in tick.read_list() if "," in x]
+    pairs = [tuple(p) for p in board_pairs(read_board(board_f))]
+    pairs += [tuple(x.split(",")) for x in read_list(list_f) if "," in x]
     return list(dict.fromkeys(pairs))
 
 

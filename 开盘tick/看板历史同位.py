@@ -4,26 +4,13 @@
 - 往年 10 月下旬：同一日历位置，每年一个中位数（月份跟着今天变）。
 给 AI 写 经验总结/看板合理区间.md 当参考，不是预测。用法：python 看板历史同位.py
 """
-import gzip, json, re, statistics as st
+import gzip, json, statistics as st, sys
 from datetime import date
 from pathlib import Path
-H = Path(__file__).resolve().parent.parent / "output/缓存/历史"
-BOARD_FILE = Path(__file__).resolve().parent / "看板.txt"
-
-
-def board_combos(board_file=BOARD_FILE) -> list[tuple[str, str, int, str, int]]:
-    """看板.txt 的格子 → [(组合, 品种1, 年月1, 品种2, 年月2)]；年月写成 2701 这种。"""
-    out = []
-    for ln in board_file.read_text(encoding="utf-8").splitlines():
-        ln = ln.split("#")[0]
-        if "=" in ln:
-            continue
-        for item in ln.split():
-            legs = [x.split(".")[-1] for x in item.split(",")]
-            if len(legs) == 2:
-                m = [re.fullmatch(r"([a-z]+)(\d{4})", x) for x in legs]
-                out.append(("-".join(legs), m[0][1], int(m[0][2]), m[1][1], int(m[1][2])))
-    return out
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from 看板配置 import BOARD_FILE, board_combos  # noqa: E402
+H = HERE.parent / "output/缓存/历史"
 
 
 def offset(yymm: int, d: date) -> int:

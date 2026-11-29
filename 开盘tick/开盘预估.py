@@ -63,7 +63,9 @@ def start_selfcheck() -> None:
 if __name__ == "__main__":  # 只在直接跑本脚本时：竞价判断、套利盘口录制、自检.py 自己 import 本文件时不跑（不然自检会一直带起自检）
     start_selfcheck()
 
-import 开盘tick as tick  # noqa: E402  天勤连接、合约清单、1 分钟线取昨收（顺带加载日记库环境里的包）
+from 报表格式 import write_rows  # noqa: E402
+from 看板配置 import LIST_FILE, read_list  # noqa: E402
+import 开盘tick as tick  # noqa: E402  天勤连接、1 分钟线取昨收（顺带加载日记库环境里的包）
 import 开盘复盘 as rv  # noqa: E402  分档、系数、过去的针
 import 外盘涨跌 as wp  # noqa: E402  外盘数据源
 
@@ -295,7 +297,7 @@ def load_events() -> tuple[list, str]:
 
 def forecast(o: datetime, now: datetime, live: bool) -> dict:
     session = rv.session_of(o)
-    pairs = [tuple(x.split(",")) for x in tick.read_list() if "," in x]
+    pairs = [tuple(x.split(",")) for x in read_list(LIST_FILE) if "," in x]
     # 跨品种组合（nr2612-ru2701）不估：系数、门槛、过去的针都是按同一个品种算的
     use = [(s1, s2) for s1, s2 in pairs if rv.product_of(s1) in wp.VARIETIES and rv.product_of(s1) == rv.product_of(s2)]
     skipped = [f"{s1.split('.')[-1]}-{s2.split('.')[-1]}" for s1, s2 in pairs if (s1, s2) not in use]
@@ -406,7 +408,7 @@ def write_csv(res: dict, folder: Path) -> None:
                 "预估价差": row.get("预估价差", ""), "针参考下沿": nr[0], "针参考中位": nr[1], "针参考上沿": nr[2], "预测方向": row.get("预测方向", ""),
                 "仓储提示": "；".join(it["仓储"] or []), "长期事件": "、".join(e["名称"] for e in it["长期事件"]),
                 "报警": "；".join(it["报警"]), "生成时间": f"{datetime.now():%Y-%m-%d %H:%M:%S}"})
-    wp.write_rows(folder / FC_FILE, FC_HEAD, rows)
+    write_rows(folder / FC_FILE, FC_HEAD, rows)
 
 
 def sides_text(d: dict) -> str:

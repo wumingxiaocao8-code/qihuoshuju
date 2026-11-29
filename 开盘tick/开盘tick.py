@@ -42,6 +42,8 @@ if VENV_SITE.exists():
 
 import pandas as pd  # noqa: E402
 from tqsdk import TqApi, TqAuth  # noqa: E402
+from 报表格式 import read_rows, write_rows  # noqa: E402
+from 看板配置 import read_list as _read_list  # noqa: E402
 
 # 外盘涨跌、开盘复盘 11-10 起用到时才 import（save_closes、main 的 finally）：11-10 早 9:03 开盘复盘.py 一个名字写错，
 # 这里一 import 就崩，整场 tick 没取。现在它们 import 失败只打印，取 tick 照样跑（竞价判断等别的文件都是自己 import 它们，不经过这里）
@@ -79,10 +81,7 @@ def connect(tries: int = 5) -> TqApi:
 
 def read_list() -> list[str]:
     """合约.txt：一行一组或一个合约，# 后面是注释。"""
-    items = []
-    for line in LIST_FILE.read_text(encoding="utf-8").splitlines():
-        items += line.split("#")[0].split()
-    return items
+    return _read_list(LIST_FILE)
 
 
 def opening_windows(df: pd.DataFrame, seconds: int) -> list[tuple[pd.Timestamp, pd.DataFrame, bool]]:
@@ -162,11 +161,10 @@ def contract_info(api: TqApi, symbol: str) -> dict:
 def save_closes(info: dict, out: Path) -> None:
     """每个开盘文件夹存一份「收盘价.csv」：文件夹里有 tick 的合约，开盘前国内最后一次收盘的价。
     已经记过的合约不再改；1 分钟线够得着的旧文件夹也补上。"""
-    import 外盘涨跌  # 读写 csv 的小工具在这里（11-10 起用到时才 import，见文件开头）
     for folder in sorted(out.glob("????-??-??_????")):
         open_ts = datetime.strptime(folder.name, "%Y-%m-%d_%H%M")
         f = folder / "收盘价.csv"
-        rows = 外盘涨跌.read_rows(f) if f.exists() else []
+        rows = read_rows(f) if f.exists() else []
         have = {r["合约"] for r in rows}
         new = []
         for s, (k, extra) in info.items():
@@ -176,7 +174,7 @@ def save_closes(info: dict, out: Path) -> None:
             if c:
                 new.append({"合约": s, "收盘价": c[0], "收盘时间": f"{c[1]:%Y-%m-%d %H:%M}"} | extra)
         if new:
-            外盘涨跌.write_rows(f, CLOSE_HEAD, rows + new)
+            write_rows(f, CLOSE_HEAD, rows + new)
             print(f"收盘价 {folder.name}：补了 {len(new)} 个合约")
 
 

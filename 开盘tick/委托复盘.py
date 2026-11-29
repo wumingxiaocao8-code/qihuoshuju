@@ -39,7 +39,8 @@ for _f in (sys.stdout, sys.stderr):
         _f.reconfigure(errors="replace")
     except (AttributeError, ValueError):
         pass
-import 开盘tick as tick  # noqa: E402,F401  顺带加载日记库环境里的包（pandas）
+sys.path.insert(0, str(HERE))
+from 开盘基础 import SYMBOL  # noqa: E402  顺带加载日记库环境里的包（pandas）
 import pandas as pd  # noqa: E402
 
 DATA = HERE / "数据"
@@ -57,7 +58,6 @@ def who_dir(who: str) -> Path:
     return ROOT / who if who in YIDA else ROOT
 NEAR, HALF, HALF_BY, MIX = 0.2, 0.5, {"ag": 1 / 3, "sn": 1 / 3, "ni": 1 / 3}, 0.9  # 同 竞价判断.py 的 NEAR、HALF、HALF_BY、MIX
 OPEN_SECS, PAIR_SECS = 2, 5  # 开盘 0–2 秒报的单算「开盘单」；开盘 5 秒内的成交算进开仓价差
-SYMBOL = {"真": "✅", "半真": "▲", "假": "❌", "没针": "○", "不判断": "？"}
 
 
 # ---------- 读文件 ----------

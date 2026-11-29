@@ -33,7 +33,7 @@ Windows 把它整个放大（这台电脑 150%），贴的时候自动乘上这�
 """
 import argparse
 from 运行配置 import POLICY
-from 看板配置 import HERE, BOARD_FILE, REF_DIR, DEFAULTS, LOTS, LIFE, read_board, pair_key, label_name, board_pairs
+from 看板配置 import HERE, BOARD_FILE, REF_DIR, DEFAULTS, LOTS, LIFE, product_of as product, read_board, pair_key, label_name, board_pairs
 import ctypes
 import ctypes.wintypes as wt
 import json
@@ -550,11 +550,6 @@ def draw(img, rect, board: dict, items: dict, note: dict | None, show: set | Non
         if info is not None:
             info["提示"] = box
     return lefts
-
-
-def product(s: str) -> str:
-    """INE.sc2701 → sc"""
-    return re.match(r"[A-Za-z]+", s.split(".")[-1]).group().lower()
 
 
 def sample_items(board: dict) -> dict:

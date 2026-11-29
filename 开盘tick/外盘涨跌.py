@@ -40,6 +40,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from 报表格式 import read_rows, write_rows  # noqa: E402
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 
 # 代码: (品种, 夜盘几点收, 外盘, 东方财富代码)。关系不明显的品种（不锈钢、螺纹、热卷、沥青、丁二烯橡胶、氧化铝等）不加。
@@ -344,19 +347,6 @@ def compute(o: datetime, last: datetime, markets: dict) -> tuple[list[dict], lis
         src, label, bars, _, _ = m
         raw += [[label, src, f"{x[0]:%Y-%m-%d %H:%M}", *x[2:]] for x in bars if used[src] <= x[0] <= o]
     return rows, raw
-
-
-def read_rows(f: Path) -> list[dict]:
-    with open(f, encoding="utf-8-sig", newline="") as fp:
-        return list(csv.DictReader(fp))
-
-
-def write_rows(f: Path, head: list[str], rows: list) -> None:
-    f.parent.mkdir(parents=True, exist_ok=True)
-    with open(f, "w", encoding="utf-8-sig", newline="") as fp:
-        w = csv.writer(fp)
-        w.writerow(head)
-        w.writerows([[r.get(k, "") for k in head] if isinstance(r, dict) else r for r in rows])
 
 
 def run(out: Path = HERE / "数据") -> None:

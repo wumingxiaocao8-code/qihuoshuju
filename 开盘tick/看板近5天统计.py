@@ -18,23 +18,15 @@ sys.path.insert(0, str(HERE))
 import 成交复盘 as cf  # noqa: E402  分钟价差、分位、常量都用成交复盘的，两边口径一样（它也负责把 venv 的包加进来）
 import 开盘tick as tk  # noqa: E402
 import pandas as pd  # noqa: E402
+from 看板配置 import BOARD_FILE, board_cells as _board_cells  # noqa: E402
 
-BOARD_FILE = HERE / "看板.txt"
 OUT = HERE.parent / "output" / "因素" / "看板近5天统计.md"
 NEAR_DELIVERY = {"cu", "al", "zn", "pb", "ni", "sn", "ao", "ag", "au", "rb", "hc", "ss", "ru", "nr", "br", "sp", "bu"}  # 交割月 15 日前后到期的品种
 
 
 def board_cells() -> list[tuple[str, str]]:
     """看板.txt 的格子：[(第几排第几格, 腿1-腿2)]，空格子跳过。"""
-    cells = []
-    rows = [ln.split("#")[0].split() for ln in BOARD_FILE.read_text(encoding="utf-8").splitlines()]
-    rows = [r for r in rows if r and "=" not in r[0] and "=" not in "".join(r)]
-    for i, r in enumerate(rows, 1):
-        for j, item in enumerate(r, 1):
-            legs = item.split(",")
-            if len(legs) == 2:
-                cells.append((f"{i}-{j}", "-".join(x.split(".")[-1] for x in legs)))
-    return cells
+    return _board_cells(BOARD_FILE)
 
 
 def near_delivery(combo: str, today: datetime) -> str:

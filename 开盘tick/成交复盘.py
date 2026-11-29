@@ -58,16 +58,13 @@ sys.path.insert(0, str(HERE))
 import pandas as pd  # noqa: E402
 
 from 报表格式 import Raw, esc, fmt, num, page, table  # noqa: E402  网页样式跟开盘复盘一样
+from 开盘基础 import EXCHANGE, MULT, full_symbol as symbol, product_of as prod  # noqa: E402
+from 看板配置 import read_list as _read_list  # noqa: E402
 
 OPEN_SECONDS = 10  # 开盘后几秒内开的仓算开盘单
 RECENT_DAYS, EARLIER_DAYS = 5, 15  # 合理价差看最近 5 个交易日；趋势拿再往前 15 天比
 AFTER_MIN = 30  # 开仓后看多少分钟
 MIN_MINUTES = 100  # 最近 5 天两腿都有成交的分钟少于这个数，提示数据少
-EXCHANGE = {"sc": "INE", "nr": "INE", "lu": "INE", "bc": "INE", "ec": "INE"}  # 其余默认上期所
-# 合约乘数（每手多少吨 / 千克 / 桶），10-28 小草认可的；没写的品种价差盈亏留空
-MULT = {"au": 1000, "ag": 15, "cu": 5, "bc": 5, "al": 5, "zn": 5, "pb": 5, "ni": 1, "sn": 1, "ao": 20,
-        "rb": 10, "hc": 10, "ss": 5, "wr": 10, "ru": 10, "nr": 10, "br": 5, "bu": 10, "fu": 10, "lu": 10,
-        "sc": 1000, "sp": 10}
 EPS = 1e-9
 # 跨品种只有这四组（11-12 小草说的）：腿1 品种 → 腿2 品种。配对时自动认，不用再手动 --leg2 bc=cu2612,nr=ru2701
 CROSS = {"nr": "ru", "hc": "rb", "bc": "cu", "lu": "fu"}
@@ -133,18 +130,13 @@ def normalize(src: Path, day: str, dst: Path) -> None:
     df.to_csv(dst, index=False, encoding="utf-8-sig")
 
 
-def prod(c: str) -> str:
-    return re.match(r"[A-Za-z]+", c)[0].lower()
-
-
 def list_pairs() -> list[tuple[str, str]]:
     """合约.txt 里的组合 (腿1, 腿2)。"""
     out = []
-    for line in LIST_FILE.read_text(encoding="utf-8").splitlines():
-        for item in line.split("#")[0].split():
-            legs = [x.split(".")[-1] for x in item.split(",")]
-            if len(legs) == 2:
-                out.append((legs[0], legs[1]))
+    for item in _read_list(LIST_FILE):
+        legs = [x.split(".")[-1] for x in item.split(",")]
+        if len(legs) == 2:
+            out.append((legs[0], legs[1]))
     return out
 
 
@@ -404,10 +396,6 @@ def book_before(day: str, acct: str) -> tuple[list[dict], str | None]:
 
 
 # ---------- 分钟线 ----------
-
-def symbol(c: str) -> str:
-    return f"{EXCHANGE.get(re.match(r'[a-z]+', c)[0], 'SHFE')}.{c}"
-
 
 def minute_calendar(api, frames: dict) -> pd.DatetimeIndex:
     """覆盖分钟线以及后续夜盘归属的交易日历，不从成交量推断交易日。"""

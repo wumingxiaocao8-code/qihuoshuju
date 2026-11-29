@@ -32,7 +32,10 @@
 """
 from 报表格式 import num, fmt, esc, table, Raw, page, CSS
 import math
-from 开盘基础 import HERE, DATA, REVIEW, REC_FILE, NEEDLE_GATE, TICK, RATIO_BINS, product_of, session_of, needle_truth, read_csv, read_ticks, auction_snapshot, small, load_closes
+from 开盘基础 import (
+    HERE, DATA, REVIEW, REC_FILE, NEEDLE_GATE, TICK, MULT, FEE_OPEN, FEE_CLOSE, SYMBOL, RATIO_BINS,
+    product_of, month_no, offset_of, session_of, needle_truth, read_csv, read_ticks, auction_snapshot, small, load_closes,
+)
 import re
 import site
 from datetime import datetime, timedelta
@@ -99,30 +102,7 @@ SIM_VALID, SIM_TP, SIM_SL, SIM_DELAY = 5, 5, 10, 10
 # 按品种的止盈 / 止损档数（11-02 夜他定的，没列的品种用 SIM_TP / SIM_SL：sn ni sp ss 5 / 10）
 SIM_TPSL = {"ag": (8, 8), "cu": (6, 6), "sc": (6, 10), "fu": (6, 20), "bu": (6, 20), "lu": (6, 20),
             **{p: (4, 4) for p in ("al", "pb", "zn", "hc", "rb", "ao", "ru", "br", "nr")}, "nr-ru": (6, 10)}  # nr-ru 11-05：两年回放 6/10 比 4/4 多赚约四分之一
-# 合约乘数（同 成交复盘.py 的 MULT），档数 × 最小变动价位 × 乘数 = 每手元
-MULT = {"au": 1000, "ag": 15, "cu": 5, "bc": 5, "al": 5, "zn": 5, "pb": 5, "ni": 1, "sn": 1, "ao": 20,
-        "rb": 10, "hc": 10, "ss": 5, "wr": 10, "ru": 10, "nr": 10, "br": 5, "bu": 10, "fu": 10, "lu": 10,
-        "sc": 1000, "sp": 10, "nr-ru": 10}
-# 每手每腿手续费（元）：开仓、平今。一组跨月开平 = 两腿 × (开 + 平今)。只填了从他成交记录算出来的；没填的品种只算毛的
-# cu：开 27、平今 54 元/手 → 一组 162 元 ≈ 3.2 档；ao br sp rb hc ru ss 10-31 从他 10-22~10-28 的成交记录算（每手中位，
-# 分析/2026-10-31/其余品种回放/脚本/分析.py 的 FEES；hc 按主力月，hc2703 那腿其实只要 0.66 元）
-# 11-10 补 sc fu bu nr al nr-ru：同样口径（每笔 手续费 ÷ 手数 的中位，开仓、平今分开），用他 10-22 ~ 11-09 的全部成交记录，
-# 只看看板上的合约，两边都要 ≥ 20 笔才填（测试/2026-11-10_色块对账/手续费_定稿.py）。样本（开 / 平今 笔数）：
-# sc 128/128（sc2612、2701、2702 一样，固定 20 元 + 0.06）；fu 191/187，只用主力 fu2701（fu2702 费率低，开仓约 0.46 元，按主力算偏贵）；
-# bu 211/213（bu2612、2701、2702，按成交额收，2.23–2.68 元随价格变）；nr 30/77（按成交额收，3.12–3.42 元）；al 83/81（固定约 3.02 元）；
-# nr-ru 是跨品种，填两腿的平均（nr2612 开 3.34 / 平今 0.02、20/53 笔；ru2701 开 3.03 / 平今 0.03、67/79 笔），一组 = 两腿各开平一次，和公式对得上。
-# 11-28 补 ag zn pb sn ni（测试/2026-11-28_手续费补齐/）：交易所标准查的是 quantcont.com/shouxufei、iweiai.com（11-27 更新，两页一致，
-# 不含期货公司加收）：zn 开 3 / 平今 0 元，ni、sn 开 3 / 平今 3 元，pb 万 0.4 / 平今 0，ag2702 万 0.1（三项一样）。他的成交记录
-# （10-22 ~ 11-27 全部，去掉记 0 的）对得上，期货公司只加约 0.02–0.03 元：ag2702 开 1.48 / 平今 1.48（20/15 笔）、pb 开 3.18 / 平今 0.02（9/8 笔）、
-# sn 3.03 / 3.03（各 2 笔）。zn ni 没有成交记录，按交易所 + 0.02~0.03 填。
-# ag 费率随月份差很大：ag2612 开 8.83 / 平今 9.37 元（ag2701 约 9.5），主力 ag2702 只有 1.48。看板主要格子是 ag2612、ag2701 对 ag2702，
-# 所以 ag 填两腿平均（(8.83+1.48)/2、(9.37+1.48)/2），一组 21.2 元和真实两腿相加对得上；ag2704-ag2702 两腿都便宜（约 1.6），这格会算贵。
-FEE_OPEN = {"cu": 27, "ao": 5.14, "br": 1.63, "sp": 0.95, "rb": 3.06, "hc": 3.22, "ru": 3.03, "ss": 2.02,
-            "sc": 20.06, "fu": 2.31, "bu": 2.45, "nr": 3.23, "al": 3.02, "nr-ru": 3.19,
-            "ag": 5.16, "zn": 3.02, "pb": 3.18, "sn": 3.03, "ni": 3.03}
-FEE_CLOSE = {"cu": 54, "ao": 5.14, "br": 1.63, "sp": 0.02, "rb": 3.06, "hc": 3.22, "ru": 0.03, "ss": 0.02,
-             "sc": 0.06, "fu": 0.02, "bu": 0.02, "nr": 0.02, "al": 3.02, "nr-ru": 0.025,
-             "ag": 5.43, "zn": 0.02, "pb": 0.02, "sn": 3.03, "ni": 3.03}
+# MULT、FEE_OPEN、FEE_CLOSE 统一定义在 开盘基础.py（含 nr-ru 与 11-10、11-28 成交核对口径）
 COEF_COLS = ["品种", "开盘时间", "场次", "主力", "昨收", "开盘价", "国内跳空%", "外盘涨跌%", "外盘时段", "来源"]
 
 
@@ -132,26 +112,6 @@ def bucket(move) -> str:
     if move is None or pd.isna(move):
         return ""
     return next(lab for hi, lab in BINS if abs(move) < hi)
-
-
-
-
-def month_no(symbol: str) -> int:
-    """SHFE.ag2612 → 2026×12+12，用来算腿1比腿2晚几个月。郑商所三位年月按 202X 年算。"""
-    d = re.search(r"(\d{3,4})$", symbol).group(1)
-    y, m = (int(d[:2]), int(d[2:])) if len(d) == 4 else (20 + int(d[0]), int(d[1:]))
-    return (2000 + y) * 12 + m
-
-
-def offset_of(s1: str, s2: str) -> int:
-    """腿1 比腿2（主力）晚几个月：ag2611 对 ag2612 是 -1。"""
-    return month_no(s1) - month_no(s2)
-
-
-
-
-
-
 
 
 def direction_of(move) -> str:
@@ -1281,7 +1241,7 @@ def judged(r) -> str:
     k = r["59分判断"] if isinstance(r["59分判断"], str) else ""
     if not k:
         return ""
-    sym = {"真": "✅", "半真": "▲", "假": "❌", "没针": "○", "不判断": "？"}.get(k, "")
+    sym = SYMBOL.get(k, "")
     return f"{sym} {k}" + ("（回放）" if r["判断来源"] == "回放" else "")
 
 

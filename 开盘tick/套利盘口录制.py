@@ -34,6 +34,7 @@ if sys.stdout is None:  # 任务计划用 pythonw 运行，没有控制台，输
 
 import 开盘预估 as pre  # noqa: E402  有没有这次开盘（节假日、节前一晚）
 from 套利盘口查询 import EXCHANGES, TqApi, list_combos, load_auth, num  # noqa: E402
+from 看板配置 import BOARD_FILE, LIST_FILE, PLAIN_SYMBOL as PLAIN, board_legs as _board_legs  # noqa: E402
 
 TEST_DIR = HERE.parent / "测试" / "2026-11-09_套利盘口录制"
 STOCK_INDEX = ("IF", "IC", "IM")  # 11-16 起股指也录（他定的，IH 不录）：在挂的四个合约都录，组合 = 另外三个 − 主力（成交量最大），分析时自己减
@@ -41,7 +42,6 @@ STOCK_FROM, STOCK_TO = "09:24:00", "15:01:00"  # 11-17 他改回全天（9:25 �
 LEVELS = list(enumerate("一二三四五", start=1))
 HEAD = ["本机时间", "合约", "行情时间", "最新价", "成交量", "持仓量"] + [
     f"{side}{n}{what}" for _, n in LEVELS for side in "买卖" for what in "价量"] + ["最高价", "最低价", "开盘价"]
-PLAIN = re.compile(r"\b(?:SHFE|INE)\.[a-z]+\d{4}\b")
 
 
 def lower_priority() -> None:
@@ -63,11 +63,7 @@ def session(now: datetime) -> tuple[datetime, datetime] | None:
 
 
 def board_legs() -> set:
-    out = set()
-    for f in ("看板.txt", "合约.txt"):
-        for line in (HERE / f).read_text(encoding="utf-8").splitlines():
-            out |= set(PLAIN.findall(line.split("#")[0]))
-    return out
+    return _board_legs(HERE / "看板.txt", HERE / "合约.txt")
 
 
 def symbols(api) -> tuple[list, int]:

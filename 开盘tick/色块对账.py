@@ -35,6 +35,7 @@ import 成交复盘 as cf  # noqa: E402  顺带加载 venv 里的 pandas；配�
 import pandas as pd  # noqa: E402
 
 from 报表格式 import Raw, esc, fmt, num, page, table  # noqa: E402  网页样式跟成交复盘一样
+from 开盘基础 import SYMBOL, combo_product as product_of_combo  # noqa: E402
 
 PAIRS, PAGES = cf.PAIRS, cf.PAGES
 REC_FILE = cf.REC_FILE  # 开盘tick/复盘数据/开盘复盘.csv
@@ -45,7 +46,6 @@ MISSING_NOTE = cf.TRADE_ROOT / "缺的记录.md"
 LEVELS = ["重", "打", "小", "关", "无色块", "没对上"]
 LEVEL_NOTE = {"重": "重（上手数）", "打": "打（照平时打）", "小": "小（小手数）", "关": "关（不打）",
               "无色块": "无色块（○ 没针 / ？ 不判断，浮层不贴色块）", "没对上": "没对上（开盘复盘.csv 里没有这一格）"}
-SYMBOL = {"真": "✅", "半真": "▲", "假": "❌", "没针": "○", "不判断": "？"}  # 同 竞价判断.SYMBOL
 EPS = 1e-9
 ORDERS = cf.TRADE_ROOT / "委托记录"  # 委托复盘（order-review）存的 日期_谁_成交记录.csv
 # 益达的号（11-13 起分三个，各在 委托记录/ 下自己的子文件夹，文件名 日期_号_成交记录.csv）：
@@ -289,11 +289,6 @@ def opening_of(t: str, day: str):
 
 
 # ---------- 对上色块 ----------
-
-def product_of_combo(combo: str) -> str:
-    p = [cf.prod(c) for c in combo.split("-")]
-    return p[0] if p[0] == p[1] else "-".join(p)
-
 
 def text(x) -> str:
     return x if isinstance(x, str) else ""

@@ -17,16 +17,17 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-import 开盘tick  # noqa: F401  加载 venv 的包、账号和连接函数
-import pandas as pd
-
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import 开盘tick  # noqa: E402,F401  加载 venv 的包、账号和连接函数
+import pandas as pd  # noqa: E402
+from 开盘基础 import INE, full_symbol as symbol  # noqa: E402
+
 ROOT = HERE.parent
 OUT_FILE = ROOT / "output" / "因素" / "日内区间.json"
 DAYS = 10  # 统计最近几个交易日
 MIN_BARS = 30  # 两腿都有成交的分钟数少于这个的交易日不算
 WILD = 2.0  # 最新一天振幅超过中位数的几倍，备注「参考性差」
-INE = {"sc", "lu", "nr", "bc", "ec"}
 
 
 def latest_pairs() -> list[str]:
@@ -37,11 +38,6 @@ def latest_pairs() -> list[str]:
         rows = list(csv.DictReader(f))
     last = max(r["日期"] for r in rows)
     return list(dict.fromkeys(r["价差算法"] for r in rows if r["日期"] == last and r["价差算法"]))
-
-
-def symbol(contract: str) -> str:
-    code = contract.rstrip("0123456789")
-    return ("INE." if code in INE else "SHFE.") + contract
 
 
 def trading_day(ts: datetime) -> date:

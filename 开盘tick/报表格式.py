@@ -1,6 +1,21 @@
 """标准库报表格式；不导入 SDK、数据或业务入口。"""
+import csv
 import html
 import math
+from pathlib import Path
+
+
+def read_rows(f: Path) -> list[dict]:
+    with open(f, encoding="utf-8-sig", newline="") as fp:
+        return list(csv.DictReader(fp))
+
+
+def write_rows(f: Path, head: list[str], rows: list) -> None:
+    f.parent.mkdir(parents=True, exist_ok=True)
+    with open(f, "w", encoding="utf-8-sig", newline="") as fp:
+        w = csv.writer(fp)
+        w.writerow(head)
+        w.writerows([[r.get(k, "") for k in head] if isinstance(r, dict) else r for r in rows])
 
 def num(x):
     """CSV 里的数：空的、写不成数的都当没有。"""

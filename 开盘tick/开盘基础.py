@@ -9,7 +9,8 @@ VENV_SITE = Path.home()/".venvs/vault/Lib/site-packages"
 if VENV_SITE.exists():
     site.addsitedir(str(VENV_SITE))
 import pandas as pd
-from 报表格式 import num, fmt, esc, table, Raw, page
+from 报表格式 import num, fmt, esc, table, Raw, page, read_rows, write_rows
+from 看板配置 import LIST_FILE, product_of, read_list
 
 HERE = Path(__file__).resolve().parent
 
@@ -26,11 +27,51 @@ NEEDLE_GATE = {"sc": 15, "fu": 20, "bu": 20, "ag": 10, "cu": 6, "sp": 5, "nr": 5
 TICK = {"sc": 0.1, "fu": 1, "bu": 1, "ag": 1, "au": 0.02, "cu": 10, "sp": 2, "nr": 5, "br": 5, "ru": 5, "ss": 5,
         "ao": 1, "hc": 1, "rb": 1, "al": 5, "pb": 5, "zn": 5, "ni": 10, "sn": 10, "lu": 1, "nr-ru": 5}
 
+# 合约乘数（每手多少吨 / 千克 / 桶），档数 × 最小变动价位 × 乘数 = 每手元
+MULT = {"au": 1000, "ag": 15, "cu": 5, "bc": 5, "al": 5, "zn": 5, "pb": 5, "ni": 1, "sn": 1, "ao": 20,
+        "rb": 10, "hc": 10, "ss": 5, "wr": 10, "ru": 10, "nr": 10, "br": 5, "bu": 10, "fu": 10, "lu": 10,
+        "sc": 1000, "sp": 10, "nr-ru": 10}
+
+# 每手每腿手续费（元）：开仓、平今（核对记录与说明见 特殊挂法.md / 开盘复盘.py）
+FEE_OPEN = {"cu": 27, "ao": 5.14, "br": 1.63, "sp": 0.95, "rb": 3.06, "hc": 3.22, "ru": 3.03, "ss": 2.02,
+            "sc": 20.06, "fu": 2.31, "bu": 2.45, "nr": 3.23, "al": 3.02, "nr-ru": 3.19,
+            "ag": 5.16, "zn": 3.02, "pb": 3.18, "sn": 3.03, "ni": 3.03}
+FEE_CLOSE = {"cu": 54, "ao": 5.14, "br": 1.63, "sp": 0.02, "rb": 3.06, "hc": 3.22, "ru": 0.03, "ss": 0.02,
+             "sc": 0.06, "fu": 0.02, "bu": 0.02, "nr": 0.02, "al": 3.02, "nr-ru": 0.025,
+             "ag": 5.43, "zn": 0.02, "pb": 0.02, "sn": 3.03, "ni": 3.03}
+
+SYMBOL = {"真": "✅", "半真": "▲", "假": "❌", "没针": "○", "不判断": "？"}
+
+INE = {"sc", "lu", "nr", "bc", "ec"}
+EXCHANGE = {c: "INE" for c in INE}
+
 RATIO_BINS = [(0.7, "0.7‰ 以下"), (1.5, "0.7–1.5‰"), (math.inf, "1.5‰ 以上")]
 
-def product_of(symbol: str) -> str:
-    """SHFE.ag2612 → ag"""
-    return re.match(r"[A-Za-z]+", symbol.split(".")[-1]).group().lower()
+
+def full_symbol(contract: str) -> str:
+    """ag2612 → SHFE.ag2612；sc2701 → INE.sc2701；已带交易所前缀的原样返回。"""
+    if "." in contract:
+        return contract
+    code = product_of(contract)
+    return ("INE." if code in INE else "SHFE.") + contract
+
+
+def combo_product(combo: str) -> str:
+    """sc2702-sc2701 → sc；nr2612-ru2701 → nr-ru。"""
+    p = [product_of(c) for c in combo.split("-")]
+    return p[0] if len(p) < 2 or p[0] == p[1] else "-".join(p)
+
+
+def month_no(symbol: str) -> int:
+    """SHFE.ag2612 → 2026×12+12，用来算腿1比腿2晚几个月。郑商所三位年月按 202X 年算。"""
+    d = re.search(r"(\d{3,4})$", symbol).group(1)
+    y, m = (int(d[:2]), int(d[2:])) if len(d) == 4 else (20 + int(d[0]), int(d[1:]))
+    return (2000 + y) * 12 + m
+
+
+def offset_of(s1: str, s2: str) -> int:
+    """腿1 比腿2（主力）晚几个月：ag2611 对 ag2612 是 -1。"""
+    return month_no(s1) - month_no(s2)
 
 def session_of(open_ts) -> str:
     return "夜盘" if open_ts.hour >= 20 else "日盘"
