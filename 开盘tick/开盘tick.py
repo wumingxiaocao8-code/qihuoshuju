@@ -37,6 +37,7 @@ from 天勤行情 import (  # noqa: E402  顺带加载 .venvs/vault 的包
     AUTH_FILE, SESSION_ENDS, VENV_SITE, TqApi, TqAuth,
     close_before, connect, contract_info, load_auth, minute_klines,
 )
+__import__("开盘基础").keep_old_setattr(__name__, '天勤行情')  # 旧脚本 `开盘tick.常量 = …` 照旧生效（11-29 兼容层，见 开盘基础.keep_old_setattr）
 import pandas as pd  # noqa: E402
 from 报表格式 import read_rows, write_rows  # noqa: E402
 from 看板配置 import read_list as _read_list  # noqa: E402

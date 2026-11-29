@@ -142,3 +142,31 @@ def load_closes(folder: Path, fc) -> dict:
                 out.setdefault(r[leg], {"收盘价": num(r[f"{leg}昨收"]), "收盘时间": r.get("收盘时间"),
                                         "到期日": r.get(f"{leg}到期日")})
     return out
+
+
+def keep_old_setattr(name: str, *sources: str) -> None:
+    """11-29 结构整理的兼容层：旧研究脚本爱写 `竞价判断.SEED = …`、`成交复盘.PAIRS = …` 这种「从外面改常量」。
+    这些名字现在定义在纯模块（竞价规则、成交账本……），入口脚本里只是重导出的别名，直接改别名不会影响纯模块里的函数。
+    这里把入口模块换成一个会转发的子类：只对本模块 `from 来源 import` 进来的名字，改它时同时改来源模块，行为和合并前一样。
+    线上代码不这样改常量，所以不影响线上。"""
+    import ast
+    import sys
+    import types
+    mod = sys.modules[name]
+    srcs = tuple(sources)
+    tree = ast.parse(Path(mod.__file__).read_text(encoding="utf-8-sig"))
+    moved = {}
+    for n in tree.body:
+        if isinstance(n, ast.ImportFrom) and n.module in srcs and n.level == 0:
+            for a in n.names:
+                if a.name != "*":
+                    moved[a.asname or a.name] = (n.module, a.name)
+
+    class _KeepOldSetattr(types.ModuleType):
+        def __setattr__(self, key, value):
+            if key in moved:
+                src, real = moved[key]
+                setattr(sys.modules[src], real, value)
+            super().__setattr__(key, value)
+
+    mod.__class__ = _KeepOldSetattr

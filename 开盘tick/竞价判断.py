@@ -102,8 +102,9 @@ from 竞价规则 import (  # noqa: E402,F401  判断规则、首笔区间、换
     axes, book_norm, book_of, decimals, delivery_legs, evaluate, fit_note, fit_range, five_avg,
     first_range, grouped, half_of, half_up, judge, leg2_book, leg2_slow, leg2_strong, leg2_times,
     oi_ratio, price, qreg, range_fit, read_live, replay_pair, retention, review_cols, roll_conds,
-    roll_label, sizing_facts, snap_from_ticks, snap_out, tags_of, trade_day,
+    roll_label, sizing_facts, snap_from_ticks, snap_out, tags_of, trade_day, _FITS,
 )
+__import__("开盘基础").keep_old_setattr(__name__, '竞价规则', '天勤行情')  # 旧脚本 `竞价判断.常量 = …` 照旧生效（11-29 兼容层，见 开盘基础.keep_old_setattr）
 
 PAGE_DIR = HERE / "竞价判断"  # 每次开盘的网页：竞价判断/2026-10-23_2100.html
 REPLAY_DIR = rv.REVIEW / "回放"

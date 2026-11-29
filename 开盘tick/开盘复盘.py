@@ -57,6 +57,7 @@ from 预估模型 import (  # noqa: E402,F401  外盘分档、回归系数与历
     FORECAST_DIR, LEAD, PAGE_DIR, bucket, direction_of, fit, load_coef, needle_base, opened,
     ratio_bin, side, tick_history,
 )
+__import__("开盘基础").keep_old_setattr(__name__, '预估模型')  # 旧脚本 `开盘复盘.常量 = …` 照旧生效（11-29 兼容层，见 开盘基础.keep_old_setattr）
 WEEK = "一二三四五六日"
 REC_COLS = ["开盘", "场次", "星期", "组合", "品种", "腿1", "腿2", "腿1相对主力", "腿1昨收", "腿2昨收", "昨收价差",
             "腿1竞价", "腿2竞价", "腿1竞价手数", "腿2竞价手数", "针", "针变化", "腿1跳空", "主力跳空", "针方向",

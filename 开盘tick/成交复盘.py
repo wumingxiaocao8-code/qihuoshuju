@@ -21,6 +21,7 @@ from 成交账本 import (  # noqa: E402,F401  公共配对、账本、分钟价
     opening_section, pair, pair_norm, pct_rank, prod, roll, sign, spread_at, spread_minutes,
     spread_pnl, summary_section, symbol, sync_laolu, unalias, verdict_cell,
 )
+__import__("开盘基础").keep_old_setattr(__name__, '成交账本')  # 旧脚本 `成交复盘.常量 = …` 照旧生效（11-29 兼容层，见 开盘基础.keep_old_setattr）
 
 
 def write_page(day: str, results: dict, all_opens: list[dict], books: dict, marks: dict, prev: str | None) -> Path:

@@ -22,6 +22,7 @@ from 外盘数据 import (  # noqa: E402,F401
     merge_tf_cache, minute_bars, openings, price_at, search_eastmoney, sina_bars,
     start_missing, yahoo_bars, yahoo_chart, yahoo_contract,
 )
+__import__("开盘基础").keep_old_setattr(__name__, '外盘数据')  # 旧脚本 `外盘涨跌.常量 = …` 照旧生效（11-29 兼容层，见 开盘基础.keep_old_setattr）
 
 
 def run(out: Path = HERE / "数据") -> None:
